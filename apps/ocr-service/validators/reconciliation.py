@@ -35,17 +35,24 @@ def reconcile(txs, opening, opening_source, footer, opening_ocr_text=None):
                             detail=f'{len(txs) - len(fails)}/{len(txs)} dòng khớp công thức'
                                    + (f'; lệch ở dòng {", ".join(str(i + 1) for i in fails[:20])}' if fails else '')))
 
-    def cmp(name, calc, printed):
-        if printed is None:
+    calc_close = (opening or 0) + rec.total_credit - rec.total_debit
+    # many statements print no totals: then every amount is still proven by the balance of its own row and
+    # by the printed closing balance, so a missing total is not a failure
+    proven = bool(txs) and not fails and rec.closing_printed is not None and calc_close == rec.closing_printed
+
+    def cmp(name, calc, printed, total=False):
+        if printed is None and total and proven:
+            rec.checks.append(Check(name=name, ok=True, detail=f'Tính được {calc:,}; sao kê không in (hoặc không đọc được) '
+                                                               'số tổng này, nhưng từng số tiền đã khớp số dư từng dòng và số dư cuối kỳ'))
+        elif printed is None:
             rec.checks.append(Check(name=name, ok=False, detail=f'Tính được {calc:,}; không đọc được số in trên sao kê'))
         else:
             rec.checks.append(Check(name=name, ok=calc == printed,
                                     detail=f'Tính được {calc:,} — sao kê in {printed:,}'
                                            + ('' if calc == printed else f' — lệch {calc - printed:,}')))
 
-    cmp('Tổng tiền rút (Rule 2)', rec.total_debit, rec.total_debit_printed)
-    cmp('Tổng tiền gửi (Rule 3)', rec.total_credit, rec.total_credit_printed)
-    calc_close = (opening or 0) + rec.total_credit - rec.total_debit
+    cmp('Tổng tiền rút (Rule 2)', rec.total_debit, rec.total_debit_printed, total=True)
+    cmp('Tổng tiền gửi (Rule 3)', rec.total_credit, rec.total_credit_printed, total=True)
     cmp('Số dư cuối kỳ = đầu kỳ + Σgửi − Σrút (Rule 4)', calc_close, rec.closing_printed)
 
     n_read, n_match, last = check_sequence(txs)

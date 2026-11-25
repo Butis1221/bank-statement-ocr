@@ -72,7 +72,7 @@ def _check(res, truth, opening, exact_text):
     assert rec.opening_balance == opening
     assert rec.closing_printed == truth[-1]['balance']
     assert all(t.status == 'OK' for t in res.transactions)
-    assert [c.name for c in rec.checks if not c.ok and 'Rule 2' not in c.name and 'Rule 3' not in c.name] == []
+    assert [c.name for c in rec.checks if not c.ok] == []          # tpb prints no totals: still all proven
 
 
 @pytest.mark.parametrize('layout', LAYOUTS)
