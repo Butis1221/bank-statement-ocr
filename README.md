@@ -135,8 +135,8 @@ xem tiêu chí ký tự bên dưới.
 | Ngân hàng | Dạng PDF | Cách đọc bảng (`strategy`) |
 |---|---|---|
 | Sacombank | scan (OCR) và PDF văn bản | `anchors`: dò dòng theo ngày / Số GD / giờ, cột theo nội dung (trang không có đường kẻ ngang) |
-| BIDV | PDF văn bản | `ruled`: bảng có đường kẻ, đọc từng ô trực tiếp (`parsers/ruled_table.py`) |
-| Ngân hàng khác | PDF văn bản có bảng kẻ | `generic`: tự nhận cột theo tên tiêu đề (Ngày GD / Ngày HL / Nợ / Có / Số dư / Diễn giải, Việt hoặc Anh) |
+| BIDV | PDF văn bản và scan | `ruled`: bảng có đường kẻ, đọc từng ô trực tiếp (`parsers/ruled_table.py`); bản scan đi qua bộ đọc theo tiêu đề cột |
+| Ngân hàng khác | PDF văn bản và scan | `parsers/column_table.py`: tìm dòng tiêu đề (Ngày, Nợ/Có hoặc Số tiền +/−, Số dư, Diễn giải; tiếng Việt/Anh, 1–3 dòng, có tiêu đề nhóm), đo khe trống giữa các cột trên các dòng dữ liệu, mỗi dòng có ngày ở cột ngày là một giao dịch. Không cần đường kẻ. PDF văn bản có lưới kẻ vẫn thử đọc ô trực tiếp trước. Tên ngân hàng lấy từ phần đầu trang 1 (`BANK_NAMES`) |
 
 ## Thêm ngân hàng mới
 Tạo `parsers/banks/<bank>.py` kế thừa `BankAdapter`, đăng ký trong `parsers/banks/__init__.py`:
@@ -183,4 +183,4 @@ Các cột Tài khoản/Tên/Ngân hàng đối ứng, Số tham chiếu có tro
   Bước tiếp theo: chạy `--engine paddle` và so sánh.
 - Tên chủ tài khoản ở header bị con dấu che nên đọc sai; Số tài khoản được lấy lại từ dòng trả lãi.
 - Độ chính xác Số GD/diễn giải chưa đo được vì chưa có ground truth kiểm tra tay.
-- Mới có adapter Sacombank và BIDV (BIDV: chỉ PDF văn bản, chưa hỗ trợ bản scan). Ngân hàng khác cần file mẫu để viết adapter.
+- Adapter riêng mới có Sacombank và BIDV; ngân hàng khác đọc bằng bộ đọc theo tiêu đề cột, đã thử trên 4 kiểu bố cục mẫu (`tests/fixtures/make_banks.py`: kiểu VCB, Techcombank, TPBank, ACB — PDF văn bản và scan), chưa thử trên sao kê thật của từng ngân hàng. Bố cục cột dọc giữa (ô nhiều dòng căn giữa theo chiều dọc) có thể ghép nhầm dòng diễn giải: số dư vẫn được kiểm tra.

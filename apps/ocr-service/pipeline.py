@@ -5,6 +5,7 @@ Upload PDF -> Document Analyzer (text layer or scan, per page)
   -> Table Reconstruction (bank adapter) -> second pass on weak cells
   -> Financial Validation (balance chain, totals, integrity) -> review crops -> Excel
 """
+import difflib
 import json
 import logging
 import re
@@ -23,6 +24,8 @@ from engines import get_primary_engine, get_tesseract, page_engine
 from models import CellBox, StatementResult, Transaction
 from parsers import pdf_parser
 from parsers.banks import detect_adapter
+from parsers.banks.generic import bank_name
+from parsers.column_table import read_statement
 from parsers.header import parse_footer, parse_header
 from parsers.table_parser import DATE_RE, cell_boxes, fix_digits, lines_text, norm_amount, parse_page
 from preprocessing import deskew, estimate_skew, open_pdf, render_page
@@ -43,6 +46,14 @@ DESKEW_MIN_DEG = 0.3
 def _clean_txn(x):
     x = re.sub(r'[^A-Za-z0-9-]', '', x or '')
     return re.sub(r'^[^A-Z0-9]+|[^A-Z0-9-]+$', '', x)
+
+
+def _top_text(boxes, frac=0.3):
+    """Text of the top of a page (where the bank prints its name), in reading order."""
+    if not boxes:
+        return ''
+    bottom = max(b['y1'] for b in boxes)
+    return ' '.join(b['text'] for b in sorted(boxes, key=lambda b: (round(b['yc'] / 20), b['x0'])) if b['yc'] < bottom * frac)
 
 
 class Pipeline:
@@ -149,21 +160,53 @@ class Pipeline:
                                             default=None))
         footer = parse_footer(page_boxes[n_pages], adapter)
 
-        if getattr(adapter, 'strategy', 'anchors') == 'ruled':
-            # text-layer PDF with a ruled grid: read the cells directly (no OCR, no guessing)
-            if 'scan' in page_kind.values():
-                if adapter.name == 'generic':
-                    raise ValueError('Chưa nhận diện được ngân hàng của bản scan này. Hiện đọc được bản scan Sacombank, '
-                                     'và PDF có lớp chữ (bảng có kẻ) của mọi ngân hàng. Gửi file mẫu để bổ sung.')
-                raise ValueError(f'Sao kê {adapter.display_name} dạng scan chưa được hỗ trợ (mới hỗ trợ PDF có lớp văn bản).')
+        strategy = getattr(adapter, 'strategy', 'anchors')
+        present = None                      # fields this statement has (None: all of them)
+        if strategy != 'anchors':
             self.progress('parse', 0.0, 'Đọc bảng')
             t0 = time.time()
-            parsed = adapter.parse_ruled(pdf_path, password)
+            parsed, scale = None, dpi / 72.0
+            if strategy == 'ruled' and 'scan' not in page_kind.values():
+                # text-layer PDF with a ruled grid: read the cells directly (no OCR, no guessing)
+                try:
+                    parsed = adapter.parse_ruled(pdf_path, password)
+                except ValueError:
+                    if adapter.name != 'generic':
+                        raise
+            if parsed is None:
+                # scans, and tables without a grid: find the columns by their titles (any bank)
+                parsed, scale = read_statement(page_boxes, page_kind), 1.0
+                adapter.export_columns = parsed['columns']
+                present = parsed['present']
+            if adapter.name == 'generic':
+                adapter.display_name = parsed.get('bank') or bank_name(_top_text(page_boxes[1])) or 'Ngân hàng khác'
             header, footer = parsed['header'], parsed['footer']
-            txs = self._from_records(parsed['records'], dpi)
+            txs = self._from_records(parsed['records'], dpi, scale)
             if not txs:
                 raise ValueError('Không tìm thấy giao dịch nào trong file.')
             metas = {}
+            scanned = [t for t in txs if page_kind[t.page] == 'scan' and t.description and 'description' in t.cells]
+            if scanned and self.s.fuse_descriptions:
+                # PP-OCR drops spaces ("Thanhtoanhoadon"): take word spacing from Tesseract
+                self.progress('fields', 0.0, 'Đọc lại diễn giải')
+
+                def spaced(t):
+                    cb = t.cells['description']
+                    try:
+                        tess_text = reader.description_tesseract(t.page, (cb.x0, cb.y0, cb.x1, cb.y1))
+                    except Exception:            # Tesseract missing or failing: keep the first reading
+                        return t.description
+                    spaced_text = fuse(t.description, clean_tesseract(tess_text))
+                    # keep PP-OCR's letters: only accept Tesseract's spacing, never a different reading
+                    same = difflib.SequenceMatcher(None, t.description.replace(' ', ''), spaced_text.replace(' ', ''),
+                                                   autojunk=False).ratio()
+                    return spaced_text if same >= 0.9 else t.description
+                with ThreadPoolExecutor(max_workers=max(1, self.s.workers)) as ex:
+                    for t, d in zip(scanned, ex.map(spaced, scanned)):
+                        t.description = d
+                lex = build_lexicon(t.description for t in txs)
+                for t in scanned:
+                    t.description = lexicon_fix(t.description, lex)
             timings['fields'] = round(time.time() - t0, 1)
         else:
             # 4. table reconstruction
@@ -270,8 +313,8 @@ class Pipeline:
             return cache[key]
 
         resolve(txs, opening, candidates)
-        check_dates(txs, header.get('period_from'), header.get('period_to'))
-        check_txn_ids(txs, adapter)
+        check_dates(txs, header.get('period_from'), header.get('period_to'), present)
+        check_txn_ids(txs, adapter, fields=present)
 
         # printed totals: if the first pass could not read them, re-read that line
         if reader and page_kind[n_pages] == 'scan' and ('total_debit' not in footer) and footer.get('totals_label_box'):
@@ -324,9 +367,10 @@ class Pipeline:
         return res
 
     @staticmethod
-    def _from_records(records, dpi):
-        """Records read directly from a ruled text-layer table -> Transactions."""
-        k = dpi / 72.0
+    def _from_records(records, dpi, scale=None):
+        """Records read from a table (ruled text layer: PDF points, scale dpi/72; column reader: pixels,
+        scale 1) -> Transactions."""
+        k = dpi / 72.0 if scale is None else scale
         txs = []
         for i, rec in enumerate(records):
             t = Transaction(stt=i + 1, page=rec['page'])
@@ -343,7 +387,8 @@ class Pipeline:
             bad = [c for c in ('debit', 'credit', 'balance') if not ok.get(c, True)]
             if bad:
                 t.notes.append('Số tiền có phần lẻ hoặc sai định dạng: ' + ', '.join(f'{c}="{rec["raw"][c]}"' for c in bad))
-            t.confidence = {'txn_id': 1.0, 'description': 1.0}
+            t.confidence = {'txn_id': 1.0, 'description': 1.0, **rec.get('confidence', {})}
+            t.notes += rec.get('notes', [])
             t.cells = {name: CellBox(page=rec['page'], x0=int(b[0] * k), y0=int(b[1] * k), x1=int(b[2] * k), y1=int(b[3] * k))
                        for name, b in rec.get('bboxes', {}).items()}
             txs.append(t)

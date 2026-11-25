@@ -11,13 +11,15 @@ def _flag(t, cell, note):
     t.notes.append(note)
 
 
-def check_dates(txs, period_from=None, period_to=None):
-    """Valid dates, inside the statement period, booking dates never decreasing."""
+def check_dates(txs, period_from=None, period_to=None, fields=None):
+    """Valid dates, inside the statement period, booking dates never decreasing.
+    `fields`: the columns this statement has (None: all); a missing column is not an error."""
+    has = (lambda f: True) if fields is None else (lambda f: f in fields)
     last = None
     for t in txs:
         if t.booking_date is None and 'booking_date' not in t.confirmed_cells:
             _flag(t, 'booking_date', 'Không đọc được Ngày GD hợp lệ.')
-        if t.value_date is None and 'value_date' not in t.confirmed_cells:
+        if has('value_date') and t.value_date is None and 'value_date' not in t.confirmed_cells:
             _flag(t, 'value_date', 'Không đọc được Ngày HL hợp lệ.')
         if t.booking_date:
             if last and t.booking_date < last and 'booking_date' not in t.confirmed_cells:
@@ -29,12 +31,14 @@ def check_dates(txs, period_from=None, period_to=None):
         if period_from and period_to and t.booking_date and 'booking_date' not in t.confirmed_cells:
             if not (period_from <= t.booking_date <= period_to + timedelta(days=7)):
                 _flag(t, 'booking_date', f'Ngày GD {t.booking_date:%d/%m/%Y} nằm ngoài kỳ sao kê.')
-        if t.booking_time is None and 'time' not in t.confirmed_cells:
+        if has('time') and t.booking_time is None and 'time' not in t.confirmed_cells:
             _flag(t, 'time', 'Không đọc được giờ giao dịch.')
 
 
-def check_txn_ids(txs, adapter, min_score=0.80):
+def check_txn_ids(txs, adapter, min_score=0.80, fields=None):
     """Format + date code embedded in the id (bank specific) + duplicates."""
+    if fields is not None and 'txn_id' not in fields:
+        return
     for t in txs:
         if 'txn_id' in t.confirmed_cells:
             continue
