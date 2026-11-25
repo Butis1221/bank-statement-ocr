@@ -38,7 +38,13 @@ func newApp(cfg Config, store Store, ocr *OCR) *App {
 		e := html.EscapeString(cfg.ContactEmail)
 		contact = `<a href="mailto:` + e + `">` + e + `</a>`
 	}
+	history, historyAt := "cho đến khi bạn xoá", "Khi bạn xoá"
+	if cfg.HistoryDays > 0 {
+		historyAt = strconv.FormatFloat(cfg.HistoryDays, 'g', -1, 64) + " ngày"
+		history = "trong " + historyAt
+	}
 	fill := strings.NewReplacer("__TTL_HOURS__", strconv.FormatFloat(cfg.JobTTLHours, 'g', -1, 64),
+		"__HISTORY_AT__", historyAt, "__HISTORY__", history,
 		"__SESSION_DAYS__", strconv.FormatFloat(cfg.SessionDays, 'g', -1, 64), "__CONTACT__", contact)
 	a.pages = map[string][]byte{}
 	for _, name := range []string{"landing", "privacy", "terms"} {
@@ -194,29 +200,54 @@ func (a *App) requeueStale(ctx context.Context) {
 	}
 }
 
+// cleanup keeps three promises: page images and other files of a job are gone after JOB_TTL_HOURS,
+// the saved result leaves the history after HISTORY_DAYS, and nothing is left on disk without a job.
 func (a *App) cleanup(ctx context.Context) {
 	ttl := time.Duration(a.cfg.JobTTLHours * float64(time.Hour))
-	ids, err := a.store.ExpiredJobs(ctx, nowSec()-ttl.Seconds())
+	ttlCutoff := nowSec() - ttl.Seconds()
+	historyCutoff := 0.0
+	if a.cfg.HistoryDays > 0 {
+		historyCutoff = nowSec() - a.cfg.HistoryDays*86400
+	}
+	ids, err := a.store.DeleteExpiredJobs(ctx, historyCutoff, ttlCutoff)
 	if err != nil {
 		log.Printf("cleanup: %v", err)
 		return
 	}
 	for _, id := range ids {
 		_ = os.RemoveAll(filepath.Join(a.jobsDir(), id))
-		_ = a.store.DeleteJob(ctx, id)
 	}
-	// directories without a row (left by an older version or a failed upload)
+	purged := 0
 	entries, _ := os.ReadDir(a.jobsDir())
 	for _, e := range entries {
 		info, err := e.Info()
-		if err != nil || !e.IsDir() || time.Since(info.ModTime()) < ttl+time.Hour {
+		if err != nil || !e.IsDir() {
 			continue
 		}
-		if j, err := a.store.GetJob(ctx, e.Name()); err == nil && j == nil {
-			_ = os.RemoveAll(filepath.Join(a.jobsDir(), e.Name()))
+		dir := filepath.Join(a.jobsDir(), e.Name())
+		j, err := a.store.GetJob(ctx, e.Name())
+		if err != nil {
+			continue
+		}
+		old := time.Since(info.ModTime()) > ttl
+		switch {
+		case j == nil: // left by an older version or a failed upload
+			if time.Since(info.ModTime()) > ttl+time.Hour {
+				_ = os.RemoveAll(dir)
+			}
+		case j.State == "running" || j.CreatedAt >= ttlCutoff:
+		case old: // nobody opened it for a while: the result can be rebuilt from the history
+			_ = os.RemoveAll(dir)
+		default: // still being looked at: keep the rebuilt files, never the images or the PDF
+			for _, name := range []string{"pages", "crops", "ocr", "input.pdf"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					_ = os.RemoveAll(filepath.Join(dir, name))
+					purged++
+				}
+			}
 		}
 	}
-	if len(ids) > 0 {
-		log.Printf("cleanup: %d expired jobs deleted", len(ids))
+	if len(ids)+purged > 0 {
+		log.Printf("cleanup: %d jobs deleted, %d image folders / PDFs removed", len(ids), purged)
 	}
 }

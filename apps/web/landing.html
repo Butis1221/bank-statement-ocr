@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sao kê PDF → Excel — khớp đến từng đồng</title>
-<meta name="description" content="Chuyển sao kê ngân hàng PDF (có lớp chữ hoặc bản scan) sang Excel theo đúng template của bạn. Tự kiểm tra số dư từng dòng và chỉ ra ô cần xem lại.">
+<meta name="description" content="Chuyển sao kê ngân hàng PDF sang Excel theo đúng template của bạn. Tự kiểm tra số dư từng dòng và chỉ ra ô cần xem lại.">
 <meta name="theme-color" content="#0a0c0b">
 <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&family=Noto+Serif:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="static/landing.css">
 </head>
 <body>
@@ -22,11 +22,9 @@
       <span>Sao kê <i>→</i> Excel</span>
     </a>
     <nav class="nav-links" aria-label="Mục lục">
-      <a href="#cach-hoat-dong">Cách hoạt động</a>
-      <a href="#tinh-nang">Tính năng</a>
+      <a href="#cach-dung">Cách dùng</a>
       <a href="#kiem-tra">Kiểm tra số dư</a>
-      <a href="#bao-mat">Bảo mật</a>
-      <a href="#hoi-dap">Hỏi đáp</a>
+      <a href="#du-lieu">Dữ liệu của bạn</a>
     </nav>
     <a class="btn btn-line js-signin" href="auth/google/login" data-short="1">Đăng nhập</a>
   </div>
@@ -35,195 +33,180 @@
 <main>
   <!-- ============================== HERO ============================== -->
   <section class="hero">
-    <div class="hero-grid" aria-hidden="true"></div>
-    <div class="wrap hero-in">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="pulse"></span>PDF sao kê → Excel · không gõ tay</p>
-        <h1>Sao kê PDF<br>thành Excel.<br><em>Khớp đến từng đồng.</em></h1>
-        <p class="lead">Tải sao kê ngân hàng lên — bản có lớp chữ hay bản scan — và nhận file Excel theo đúng template của bạn. Từng dòng được kiểm bằng công thức số dư; ô nào chưa chắc sẽ được chỉ ra kèm ảnh gốc.</p>
-        <div class="cta">
-          <a class="btn btn-google js-signin" href="auth/google/login">
-            <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>
-            <span class="js-signin-label">Đăng nhập với Google</span>
-          </a>
-          <a class="btn btn-ghost" href="#cach-hoat-dong">Xem cách hoạt động <span aria-hidden="true">↓</span></a>
-        </div>
-        <p class="cta-note js-admin" hidden>Quản trị viên: <a href="app">vào bằng mật khẩu</a></p>
-        <ul class="trust">
-          <li>PDF gốc xoá ngay sau khi xử lý</li>
-          <li>Kết quả tự xoá sau __TTL_HOURS__ giờ</li>
-          <li>Không gửi sao kê cho AI bên ngoài</li>
-        </ul>
-      </div>
+    <div class="wrap">
+      <h1><span>Sao kê PDF thành Excel.</span> <span class="lime">Khớp đến từng đồng.</span></h1>
 
-      <!-- animated demo (fake data) -->
-      <div class="demo" aria-hidden="true">
-        <div class="demo-bar">
-          <span class="demo-file">saoke_T10.pdf</span><span class="demo-arrow">→</span><span class="demo-file hi">NKV_import.xlsx</span>
-          <span class="demo-state" id="demoState">ĐANG ĐỌC</span>
+      <div class="hero-row">
+        <div class="hero-copy">
+          <p class="lead">Tải sao kê ngân hàng lên, nhận file Excel theo đúng template của bạn. Từng dòng được kiểm bằng công thức số dư. Ô nào chưa chắc thì được chỉ ra để bạn quyết định, không tự sửa cho khớp.</p>
+          <div class="cta">
+            <a class="btn btn-google js-signin" href="auth/google/login">
+              <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>
+              <span class="js-signin-label">Đăng nhập với Google</span>
+            </a>
+            <a class="textlink" href="#cach-dung">Xem cách dùng</a>
+          </div>
+          <p class="cta-note js-admin" hidden>Quản trị viên: <a href="app">vào bằng mật khẩu</a></p>
+          <dl class="facts">
+            <div><dt>PDF gốc</dt><dd>xoá ngay khi xử lý xong</dd></div>
+            <div><dt>Kết quả</dt><dd>lưu trong lịch sử của riêng bạn</dd></div>
+            <div><dt>AI bên ngoài</dt><dd>không gửi sao kê đi đâu cả</dd></div>
+          </dl>
         </div>
-        <div class="demo-body">
-          <div class="pane pane-pdf">
-            <div class="pane-label">PDF · bản scan</div>
-            <div class="paper">
-              <div class="paper-head"><b>SAO KÊ TÀI KHOẢN</b><span>01/10/2026 – 31/10/2026</span></div>
-              <div class="paper-rows" id="paperRows"></div>
-              <div class="stamp">ĐÃ<br>ĐỐI CHIẾU</div>
-              <div class="beam" id="beam"></div>
+
+        <!-- the statement as an object: a printed page lying in perspective, read line by line into the sheet -->
+        <div class="stage" id="stage" aria-hidden="true">
+          <div class="world" id="world">
+            <div class="ground-shadow"></div>
+            <div class="under u2"></div>
+            <div class="under u1"></div>
+            <div class="paper" id="paper">
+              <div class="p-head">
+                <div class="p-bank"><b>NGÂN HÀNG TMCP MẪU</b><span>Chi nhánh Sài Gòn · Phòng giao dịch số 4</span></div>
+                <div class="p-logo"></div>
+              </div>
+              <div class="p-title">SAO KÊ TÀI KHOẢN</div>
+              <div class="p-sub">Từ ngày 01/10/2026 đến ngày 31/10/2026</div>
+              <div class="p-info">
+                <span>Số tài khoản: <b>0603 2460 0000</b></span><span>Loại tiền: <b>VND</b></span>
+                <span>Chủ tài khoản: <b>CÔNG TY TNHH MẪU</b></span><span>Số dư đầu kỳ: <b>264,304,150</b></span>
+              </div>
+              <div class="p-th"><span>Ngày</span><span>Diễn giải</span><span>Phát sinh</span><span>Số dư</span></div>
+              <div class="p-rows" id="paperRows"></div>
+              <div class="p-foot"><span>Cộng phát sinh trong kỳ</span><span>Số dư cuối kỳ: <b>343,659,150</b></span></div>
+              <div class="stamp"><span>ĐÃ ĐỐI CHIẾU</span></div>
+              <div class="beam" id="beam"><i></i></div>
             </div>
           </div>
-          <div class="pane pane-sheet">
-            <div class="pane-label">Excel · theo template của bạn</div>
-            <table class="sheet">
+
+          <div class="xl" id="xl">
+            <div class="xl-bar"><span class="xl-name">NKV_import.xlsx</span><span class="xl-state" id="demoState">Đang đọc</span></div>
+            <div class="xl-fx"><span>fx</span><code id="demoFx">=D1+C2</code></div>
+            <table class="xl-grid">
               <thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th></tr>
                 <tr class="hdr"><td>1</td><td>NGAY_HD</td><td>DIENGIAI</td><td class="r">TTVND</td><td class="r">SODU</td></tr></thead>
               <tbody id="sheetRows"></tbody>
             </table>
+            <div class="xl-checks" id="demoChecks"><i>✓ số dư từng dòng</i><i>✓ tổng rút</i><i>✓ tổng gửi</i><i>✓ số dư cuối kỳ</i></div>
+            <div class="xl-tabs"><span class="on">KTSC</span><span>Cần kiểm tra <b>1</b></span></div>
+            <p class="callout c-cell"><b>Ô tô cam</b>chưa xác minh được: con dấu che mất số. Chờ bạn xác nhận.</p>
           </div>
-        </div>
-        <div class="demo-foot" id="demoChecks">
-          <span class="chip ok">✓ Số dư từng dòng</span>
-          <span class="chip ok">✓ Tổng rút</span>
-          <span class="chip ok">✓ Tổng gửi</span>
-          <span class="chip ok">✓ Số dư cuối kỳ</span>
-          <span class="chip warn">1 ô cần kiểm tra</span>
-        </div>
-      </div>
-    </div>
 
-    <div class="ticker" aria-hidden="true">
-      <div class="ticker-track">
-        <span>Sacombank · bản scan &amp; PDF văn bản</span><span>BIDV · PDF văn bản</span><span>Ngân hàng khác · PDF có bảng kẻ</span><span>Output .xls / .xlsx</span><span>PDF có mật khẩu</span><span>Kiểm tra số dư từng dòng</span>
-        <span>Sacombank · bản scan &amp; PDF văn bản</span><span>BIDV · PDF văn bản</span><span>Ngân hàng khác · PDF có bảng kẻ</span><span>Output .xls / .xlsx</span><span>PDF có mật khẩu</span><span>Kiểm tra số dư từng dòng</span>
+        </div>
       </div>
     </div>
   </section>
 
   <!-- ============================== HOW ============================== -->
-  <section class="sec" id="cach-hoat-dong">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <p class="eyebrow">Cách hoạt động</p>
-        <h2>Ba bước. Lần sau chỉ còn một.</h2>
-        <p class="sub">Template chỉ phải tạo một lần. Từ tháng sau, bạn chỉ cần chọn template và tải PDF mới lên.</p>
+  <section class="how" id="cach-dung">
+    <div class="wrap how-in">
+      <div class="how-head">
+        <h2>Template dựng một lần. Tháng sau chỉ việc thả PDF vào.</h2>
+        <p>File ra có cùng đuôi, cùng dòng tiêu đề, cùng vị trí cột với file bạn đang nhập vào phần mềm kế toán.</p>
       </div>
-      <ol class="steps">
-        <li class="reveal">
-          <span class="num">01</span>
-          <h3>Tạo template</h3>
-          <p>Tải lên file Excel output mẫu của bạn, ví dụ file import phần mềm kế toán. Hệ thống gợi ý sẵn cột Ngày, Diễn giải, Số tiền — bạn kiểm tra rồi lưu.</p>
-          <span class="tag">.xls · .xlsx</span>
+      <ol class="beats">
+        <li>
+          <span class="n">1</span>
+          <div class="t"><h3>Đưa file Excel mẫu của bạn</h3>
+            <p>Hệ thống đọc dòng tiêu đề và gợi ý sẵn cột nào lấy Ngày, Diễn giải, Số tiền. Bạn xem lại rồi lưu. Dữ liệu trong file mẫu không bị giữ lại.</p></div>
+          <div class="mini mini-map">
+            <div><code>D</code><span>NGAY_HD</span><em>Ngày hiệu lực</em></div>
+            <div><code>G</code><span>DIENGIAI</span><em>Diễn giải</em></div>
+            <div><code>F</code><span>TTVND</span><em>Số tiền</em></div>
+            <div class="off"><code>B</code><span>SR_HD</span><em>bỏ trống</em></div>
+          </div>
         </li>
-        <li class="reveal">
-          <span class="num">02</span>
-          <h3>Tải sao kê PDF</h3>
-          <p>Chọn template, chọn tệp PDF và nhập mật khẩu tệp nếu có. Trang có lớp chữ được đọc trực tiếp, trang scan được nắn thẳng rồi OCR.</p>
-          <span class="tag">văn bản · scan</span>
+        <li>
+          <span class="n">2</span>
+          <div class="t"><h3>Thả PDF sao kê vào</h3>
+            <p>Chọn template, thả tệp, nhập mật khẩu tệp nếu có. Bạn có thể đóng trang; kết quả nằm sẵn trong Lịch sử khi bạn quay lại.</p></div>
+          <div class="mini mini-drop">
+            <span class="pdf">PDF</span>
+            <div><b>saoke_T10_2026.pdf</b><i><u></u></i><small>Trang 2/3 · đang kiểm tra số dư</small></div>
+          </div>
         </li>
-        <li class="reveal">
-          <span class="num">03</span>
-          <h3>Kiểm tra &amp; tải về</h3>
-          <p>Xem các ô “Cần kiểm tra” cạnh ảnh cắt từ bản gốc, xác nhận hoặc sửa. Sau đó tải file output hoặc copy từng cột dán thẳng vào Excel.</p>
-          <span class="tag">đúng định dạng template</span>
+        <li>
+          <span class="n">3</span>
+          <div class="t"><h3>Xem đúng những ô cần xem</h3>
+            <p>Ô chưa xác minh được hiện cạnh ảnh cắt từ bản gốc. Bạn xác nhận hoặc sửa, rồi tải file hay copy từng cột dán thẳng vào Excel.</p></div>
+          <div class="mini mini-review">
+            <small>Dòng 5 · Số dư · trang 1</small>
+            <div class="crop"><span>339,0</span><span class="blot"></span><span>,150</span></div>
+            <div class="confirm"><code>339,099,150</code><b>Xác nhận</b></div>
+          </div>
         </li>
       </ol>
     </div>
   </section>
 
-  <!-- ============================== FEATURES ============================== -->
-  <section class="sec" id="tinh-nang">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <p class="eyebrow">Tính năng</p>
-        <h2>Làm đúng phần việc nhàm chán nhất của kế toán.</h2>
-      </div>
-      <div class="cells">
-        <article class="cell reveal"><span class="ref">A1</span>
-          <h3>Template theo file của bạn</h3>
-          <p>Kết quả ra cùng đuôi file, cùng dòng tiêu đề, cùng vị trí cột với file mẫu. Dữ liệu trong file mẫu không bị lưu lại.</p></article>
-        <article class="cell reveal"><span class="ref">B1</span>
-          <h3>Tự kiểm tra số dư</h3>
-          <p>Mỗi dòng được kiểm bằng công thức số dư. Tổng rút, tổng gửi và số dư cuối kỳ được so với số in trên sao kê.</p></article>
-        <article class="cell reveal"><span class="ref">C1</span>
-          <h3>Chỉ đúng ô cần xem</h3>
-          <p>Ô nào không xác minh được sẽ tô cam, kèm ảnh cắt từ bản gốc. Bạn không phải dò lại cả file.</p></article>
-        <article class="cell reveal"><span class="ref">A2</span>
-          <h3>Đọc cả bản scan</h3>
-          <p>Ô nghi ngờ được đọc lại bằng engine OCR thứ hai trên ảnh đã tăng cường, và chỉ nhận giá trị khớp công thức.</p></article>
-        <article class="cell reveal"><span class="ref">B2</span>
-          <h3>PDF có mật khẩu</h3>
-          <p>Nhập mật khẩu tệp khi tải lên. Mật khẩu chỉ dùng để mở tệp trong lúc xử lý, không được lưu.</p></article>
-        <article class="cell reveal"><span class="ref">C2</span>
-          <h3>Copy thẳng vào Excel</h3>
-          <p>Bấm Copy ở đầu cột để chép cả cột, hoặc chép cả bảng, rồi dán vào sổ bạn đang làm.</p></article>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============================== BALANCE CHECK ============================== -->
-  <section class="sec sec-formula" id="kiem-tra">
-    <div class="wrap formula-in">
-      <div class="reveal">
-        <p class="eyebrow">Kiểm tra số dư</p>
+  <!-- ============================== LEDGER ============================== -->
+  <section class="ledger" id="kiem-tra">
+    <div class="wrap ledger-in">
+      <div class="ledger-copy">
         <h2>Không bao giờ âm thầm sửa số cho khớp.</h2>
-        <p class="sub">Số tiền đọc sai một chữ số sẽ làm lệch số dư ngay ở dòng đó. Hệ thống dùng chính điều này để tự bắt lỗi, và nói rõ ô nào nó đã đọc lại, ô nào cần bạn quyết định.</p>
+        <p>Đọc sai một chữ số là số dư lệch ngay ở dòng đó. Hệ thống dùng chính điều này để tự bắt lỗi của mình, rồi nói rõ ô nào nó đã đọc lại, ô nào phải chờ bạn.</p>
+        <p class="formula"><span>fx</span><code>Số dư<sub>i</sub> = Số dư<sub>i−1</sub> + Gửi<sub>i</sub> − Rút<sub>i</sub></code></p>
+        <p class="small">Tổng rút, tổng gửi và số dư cuối kỳ cũng được so với số in trên sao kê. Diễn giải và số giao dịch không có tổng kiểm tra, nên bạn vẫn nên xem lướt.</p>
       </div>
-      <div class="formula reveal">
-        <div class="fx"><span class="fx-label">fx</span>
-          <code><b>Số dư</b><sub>i</sub> = <b>Số dư</b><sub>i−1</sub> + <i class="in">Gửi</i><sub>i</sub> − <i class="out">Rút</i><sub>i</sub></code></div>
-        <ul class="legend">
-          <li><span class="sw sw-ok"></span><div><b>Khớp</b><p>Dòng thoả công thức số dư. Không cần làm gì.</p></div></li>
-          <li><span class="sw sw-fix"></span><div><b>Đã đọc lại</b><p>Lần đọc đầu lệch; đọc lại ô đó và chỉ nhận giá trị khớp công thức.</p></div></li>
-          <li><span class="sw sw-rev"></span><div><b>Cần kiểm tra</b><p>Không xác minh được. Giá trị điền sẵn (nếu có) chỉ là đề xuất — bạn so với ảnh gốc rồi xác nhận.</p></div></li>
-        </ul>
+      <div class="ledger-table" role="img" aria-label="Ví dụ: sáu dòng sao kê, bốn dòng khớp, một dòng được đọc lại, một dòng chờ xác nhận">
+        <div class="lt-row lt-head"><span>#</span><span>Rút</span><span>Gửi</span><span>Số dư đọc được</span><span>Kết quả</span></div>
+        <div class="lt-row"><span>1</span><span></span><span>48,500,000</span><span>312,804,150</span><span class="ok">khớp</span></div>
+        <div class="lt-row"><span>2</span><span>12,750,000</span><span></span><span>300,054,150</span><span class="ok">khớp</span></div>
+        <div class="lt-row"><span>3</span><span>55,000</span><span></span><span>299,999,150</span><span class="ok">khớp</span></div>
+        <div class="lt-row is-fix"><span>4</span><span></span><span>126,400,000</span><span><s>426,899,150</s> 426,399,150</span><span class="fix">đọc lại ô này, lần hai khớp</span></div>
+        <div class="lt-row is-rev"><span>5</span><span>87,300,000</span><span></span><span><i class="blot"></i> 339,099,150 ?</span><span class="rev">con dấu che số: đề xuất, chờ bạn</span></div>
+        <div class="lt-row"><span>6</span><span>4,620,000</span><span></span><span>334,479,150</span><span class="ok">khớp, khép kín dòng 5</span></div>
       </div>
     </div>
   </section>
 
-  <!-- ============================== SECURITY ============================== -->
-  <section class="sec" id="bao-mat">
+  <!-- ============================== BEFORE YOU START ============================== -->
+  <section class="before">
+    <div class="wrap before-in">
+      <div class="reads">
+        <h2>Đọc được gì</h2>
+        <table>
+          <thead><tr><th></th><th>PDF có lớp chữ<small>bôi đen được chữ</small></th><th>Bản scan<small>ảnh chụp, máy quét</small></th></tr></thead>
+          <tbody>
+            <tr><th>Sacombank</th><td class="y">Có</td><td><span class="scan-on y">Có</span><span class="scan-off n">Chưa bật trên máy chủ này</span></td></tr>
+            <tr><th>BIDV</th><td class="y">Có</td><td class="n">Chưa</td></tr>
+            <tr><th>Ngân hàng khác</th><td class="y">Có, nếu bảng có đường kẻ</td><td class="n">Chưa</td></tr>
+          </tbody>
+        </table>
+        <p class="small">File ra: .xls hoặc .xlsx, theo file mẫu của bạn. PDF có mật khẩu: nhập mật khẩu khi tải lên, mật khẩu không được lưu.</p>
+      </div>
+      <div class="qa">
+        <h2>Vài câu hay hỏi</h2>
+        <dl>
+          <dt>Số dư khớp nghĩa là mọi thứ đều đúng?</dt>
+          <dd>Chưa hẳn. Nó chứng minh các cột số tiền và số dư đúng. Diễn giải và số giao dịch thì không có gì để đối chiếu tự động.</dd>
+          <dt>Mất bao lâu?</dt>
+          <dd>PDF có lớp chữ: vài giây đến dưới một phút cho 30 trang. <span class="scan-on">Bản scan chậm hơn nhiều, khoảng 10–20 giây mỗi trang. </span>Mỗi lúc xử lý một tệp, tệp sau xếp hàng.</dd>
+          <dt>Tôi xem lại sao kê tháng trước được không?</dt>
+          <dd>Được. Kết quả nằm trong Lịch sử của tài khoản bạn __HISTORY__: mở lại để xem bảng, sửa ô và tải file output.</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== DATA LIFETIME ============================== -->
+  <section class="life" id="du-lieu">
     <div class="wrap">
-      <div class="sec-head reveal">
-        <p class="eyebrow">Bảo mật</p>
-        <h2>Sao kê là dữ liệu tài chính cá nhân. Chúng tôi giữ càng ít càng tốt.</h2>
-      </div>
-      <div class="facts">
-        <div class="fact reveal"><span class="big">0</span><h3>PDF gốc được giữ lại</h3><p>Tệp PDF bị xoá ngay khi xử lý xong. Chỉ giữ ảnh trang để bạn đối chiếu.</p></div>
-        <div class="fact reveal"><span class="big">__TTL_HOURS__<small>giờ</small></span><h3>Rồi tự xoá</h3><p>Kết quả và ảnh trang tự xoá sau thời gian này. Bạn cũng có thể bấm “Xoá dữ liệu” bất cứ lúc nào.</p></div>
-        <div class="fact reveal"><span class="big">1</span><h3>Tài khoản, dữ liệu riêng</h3><p>Đăng nhập bằng Google. Mỗi tài khoản chỉ thấy template và kết quả của chính mình.</p></div>
-        <div class="fact reveal"><span class="big">0</span><h3>Dịch vụ AI bên ngoài</h3><p>OCR và toàn bộ phần kiểm tra chạy ngay trên máy chủ này. Sao kê không được gửi đi nơi khác.</p></div>
-      </div>
+      <h2>Sao kê là dữ liệu tài chính của bạn. Đây là vòng đời của nó ở đây.</h2>
+      <ol class="timeline">
+        <li><time>0 giây</time><h3>Bạn tải PDF lên</h3><p>Tệp được ghi thẳng vào máy chủ này. Việc đọc và kiểm tra chạy ngay tại đây, không qua dịch vụ AI nào bên ngoài.</p></li>
+        <li><time>Xử lý xong</time><h3>PDF gốc bị xoá</h3><p>Chỉ còn ảnh trang để bạn đối chiếu ô cần kiểm tra, và bảng kết quả.</p></li>
+        <li><time>__TTL_HOURS__ giờ</time><h3>Ảnh trang bị xoá</h3><p>Từ đây trên máy chủ không còn hình ảnh nào của sao kê.</p></li>
+        <li><time>__HISTORY_AT__</time><h3>Kết quả rời lịch sử</h3><p>Sớm hơn nếu bạn bấm Xoá dữ liệu. Trong lúc đó chỉ tài khoản của bạn mở được nó.</p></li>
+      </ol>
     </div>
   </section>
 
-  <!-- ============================== FAQ ============================== -->
-  <section class="sec" id="hoi-dap">
-    <div class="wrap faq-in">
-      <div class="sec-head reveal">
-        <p class="eyebrow">Hỏi đáp</p>
-        <h2>Những điều nên biết trước khi dùng.</h2>
-      </div>
-      <div class="faq reveal">
-        <details open><summary>Đọc được sao kê của ngân hàng nào?</summary>
-          <p>Sacombank và BIDV có bộ đọc riêng. Với ngân hàng khác, PDF có lớp chữ và bảng có đường kẻ được đọc bằng bộ nhận cột theo tiêu đề (Ngày GD, Ngày HL, Nợ, Có, Số dư, Diễn giải — tiếng Việt hoặc tiếng Anh).</p></details>
-        <details><summary>Bản scan thì sao?</summary>
-          <p>Hiện đọc được bản scan của Sacombank. Bản scan của ngân hàng khác chưa được hỗ trợ; nếu tệp của bạn là PDF xuất trực tiếp từ ngân hàng (bôi đen được chữ) thì không cần OCR.</p></details>
-        <details><summary>Xử lý mất bao lâu?</summary>
-          <p>PDF có lớp chữ thường chỉ mất vài giây. Bản scan mất khoảng 10–20 giây mỗi trang, và mỗi lúc chỉ xử lý một tệp nên tệp sau sẽ xếp hàng.</p></details>
-        <details><summary>File Excel ra có đúng định dạng tôi cần không?</summary>
-          <p>Có. Bạn tải lên một file mẫu .xls hoặc .xlsx, chọn cột nào lấy Ngày, Diễn giải, Số tiền… Kết quả giữ nguyên dòng tiêu đề và vị trí cột, kèm thêm sheet “Cần kiểm tra”.</p></details>
-        <details><summary>Số dư khớp có nghĩa là mọi thứ đều đúng?</summary>
-          <p>Không hẳn. Số dư khớp chứng minh các cột số tiền và số dư đúng. Diễn giải và số giao dịch không có tổng kiểm tra, nên bạn vẫn nên xem lướt những trường này.</p></details>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============================== FINAL CTA ============================== -->
-  <section class="final">
-    <div class="wrap final-in reveal">
-      <h2>Thử với sao kê tháng này.</h2>
-      <p>Đăng nhập, tạo một template, tải PDF lên. Phần còn lại để máy kiểm.</p>
-      <a class="btn btn-google dark js-signin" href="auth/google/login">
+  <!-- ============================== CLOSING ============================== -->
+  <section class="closing">
+    <div class="wrap closing-in">
+      <p class="fxline"><span>fx</span><code>=CHUYEN_DOI(<em>"sao kê tháng này.pdf"</em>)<i class="caret"></i></code></p>
+      <a class="btn btn-google js-signin" href="auth/google/login">
         <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>
         <span class="js-signin-label">Đăng nhập với Google</span>
       </a>
@@ -235,7 +218,7 @@
   <div class="wrap foot-in">
     <span class="brand small"><svg class="mark" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 10h26M10 10v17" stroke="currentColor" stroke-width="2"/><rect x="14" y="14" width="9" height="9" fill="var(--accent)"/></svg><span>Sao kê <i>→</i> Excel</span></span>
     <nav class="foot-links" aria-label="Pháp lý"><a href="privacy">Quyền riêng tư</a><a href="terms">Điều khoản</a></nav>
-    <span class="muted">Dữ liệu minh hoạ trên trang này là giả lập.</span>
+    <span class="muted">Số liệu minh hoạ trên trang này là giả lập.</span>
   </div>
 </footer>
 

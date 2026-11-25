@@ -18,6 +18,7 @@ import (
 type Meta struct {
 	Sources         map[string]string `json:"sources"`          // source id -> label
 	DefaultTemplate map[string]any    `json:"default_template"` // the built-in template
+	AllowScan       *bool             `json:"allow_scan"`       // false: this deployment refuses scanned PDFs
 }
 
 type OCR struct {

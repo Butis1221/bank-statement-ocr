@@ -19,6 +19,7 @@
   </a>
   <nav class="tabs">
     <button data-tab="convert" class="tab active">Chuyển đổi</button>
+    <button data-tab="history" class="tab">Lịch sử</button>
     <button data-tab="templates" class="tab">Template</button>
   </nav>
   <div class="user" id="user" hidden>
@@ -62,12 +63,12 @@
     </form>
 
     <section id="jobsBox" hidden>
-      <div class="listhead"><h2>Tệp gần đây</h2><span class="muted small" id="jobsNote"></span></div>
+      <div class="listhead"><h2>Gần đây</h2><a href="#" class="small" onclick="showTab('history');return false">Xem tất cả lịch sử →</a></div>
       <ul id="jobList" class="joblist"></ul>
     </section>
 
     <section id="job" hidden>
-      <div class="card">
+      <div class="card" id="jobCard">
         <div class="jobhead">
           <div>
             <h2 id="jobTitle"></h2>
@@ -80,6 +81,7 @@
         </div>
         <div id="progress"><div class="progress"><div id="pbar"></div></div><p id="pmsg" class="muted"></p></div>
         <ul id="checks" class="chips"></ul>
+        <p id="imgNote" class="hint" hidden></p>
       </div>
 
       <section id="review" hidden>
@@ -97,6 +99,21 @@
         <div class="scroll"><table id="pv"><thead></thead><tbody></tbody></table></div>
       </section>
     </section>
+  </section>
+
+  <!-- ======================= HISTORY ======================= -->
+  <section id="tab-history" hidden>
+    <div class="pagehead">
+      <h1>Lịch sử chuyển đổi</h1>
+      <p class="muted" id="histNote">Mọi sao kê bạn đã chuyển đổi. Mở lại để xem bảng, sửa ô và tải file output.</p>
+    </div>
+    <div class="histbar">
+      <input type="search" id="histSearch" placeholder="Tìm theo tên tệp…" autocomplete="off" aria-label="Tìm theo tên tệp">
+      <span class="muted small" id="histCount"></span>
+    </div>
+    <ul id="histList" class="joblist full"></ul>
+    <p id="histEmpty" class="empty" hidden></p>
+    <div class="row center"><button type="button" id="histMore" class="ghost" hidden>Xem thêm</button></div>
   </section>
 
   <!-- ======================= TEMPLATES ======================= -->

@@ -167,7 +167,15 @@ dialog::backdrop { background: rgba(15, 19, 17, .6); }
 .listhead h2 { margin: 0; }
 .joblist { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); }
 .joblist li + li { border-top: 1px solid var(--line); }
-.joblist a { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) auto; align-items: center; gap: 14px; padding: 11px 14px; text-decoration: none; border-left: 3px solid transparent; }
+.joblist a { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) 124px 148px; align-items: center; gap: 14px; padding: 11px 14px; text-decoration: none; border-left: 3px solid transparent; }
+.jdate { text-align: right; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+.listhead a { color: var(--ink); }
+.histbar { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.histbar input { max-width: 360px; margin: 0; }
+.joblist.full a { padding-top: 14px; padding-bottom: 14px; }
+.empty { margin: 0; padding: 40px 20px; text-align: center; color: var(--muted); background: var(--card); border: 1px dashed var(--line-2); border-radius: var(--r); }
+.row.center { justify-content: center; margin-top: 14px; }
+#pv tbody tr.noimg:hover td { cursor: default; }
 .joblist a:hover { background: #fafaf7; }
 .joblist li.active a { border-left-color: var(--ink); background: #f4f9e4; }
 .jname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -200,8 +208,11 @@ dialog::backdrop { background: rgba(15, 19, 17, .6); }
   .grid3 { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .upload .grid3 { grid-template-columns: minmax(0, 1fr); }
   .upload .row.end button { width: 100%; }
-  .joblist a { grid-template-columns: minmax(0, 1fr) auto; }
+  .joblist a { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
   .jmeta { grid-column: 1 / -1; grid-row: 2; }
+  .jdate { grid-column: 1; grid-row: 3; text-align: left; }
+  .joblist .chip { grid-column: 2; grid-row: 1; }
+  .histbar input { max-width: none; }
   .drop { padding: 16px 14px; }
   .row.end { justify-content: flex-start; }
   .jobhead { flex-direction: column; }

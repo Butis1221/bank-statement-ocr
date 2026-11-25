@@ -77,9 +77,12 @@ document.querySelectorAll('.tab').forEach((b) => b.onclick = () => showTab(b.dat
 function showTab(name) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $('tab-convert').hidden = name !== 'convert';
+  $('tab-history').hidden = name !== 'history';
   $('tab-templates').hidden = name !== 'templates';
   if (name === 'templates') loadTemplates();
+  if (name === 'history') loadHistory(true);
 }
+window.showTab = showTab;
 
 // ------------------------------------------------------------------ templates
 let editing = null;      // template id being edited, or null for a new one
@@ -258,36 +261,78 @@ $('upload').onsubmit = async (e) => {
   $('upBtn').disabled = false; $('upstate').hidden = true;
 };
 
-// ---- the account's recent statements (kept on the server until they expire)
+// ---- the account's statements: results are saved on the server, so they can be opened again later
 const fmtAgo = (t) => {
   const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60));
-  return m < 1 ? 'vừa xong' : m < 60 ? `${m} phút trước` : `${Math.round(m / 60)} giờ trước`;
+  return m < 1 ? 'vừa xong' : m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.round(m / 60)} giờ trước` : null;
 };
+const two = (n) => String(n).padStart(2, '0');
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return fmtAgo(t) || `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
 function jobChip(j) {
   if (j.state === 'queued') return ['wait', 'Đang chờ'];
   if (j.state === 'running') return ['run', 'Đang xử lý'];
   if (j.state === 'error') return ['err', 'Lỗi'];
   return j.review_cells ? ['warn', `Cần kiểm tra ${j.review_cells} ô`] : ['ok', 'Xong'];
 }
+function jobRow(j) {
+  const [cls, label] = jobChip(j);
+  const meta = [j.bank, j.account_no && `TK ${j.account_no}`, j.period_from && `${fdate(j.period_from)} – ${fdate(j.period_to)}`,
+    j.transactions != null && `${j.transactions} giao dịch`, j.template && `Template: ${j.template}`,
+    j.state === 'error' && j.error].filter(Boolean).join(' · ');
+  return `<li class="${j.id === jobId ? 'active' : ''}"><a href="#${j.id}" onclick="openJob('${j.id}');return false">
+    <span class="jname" title="${esc(j.filename || '')}">${esc(j.filename || 'Sao kê')}</span>
+    <span class="jmeta muted small" title="${esc(meta)}">${esc(meta)}</span>
+    <span class="jdate muted small">${esc(fmtWhen(j.created_at))}</span>
+    <span class="chip ${cls}">${esc(label)}</span></a></li>`;
+}
+const isActive = (j) => j.state === 'queued' || j.state === 'running';
+const keepText = () => (LIMITS.history_days > 0 ? `${LIMITS.history_days} ngày` : 'cho đến khi bạn xoá');
+
 let jobsTimer = null;
 async function loadJobs() {
   clearTimeout(jobsTimer);
   let data;
-  try { data = await api('api/jobs'); } catch { return; }
+  try { data = await api('api/jobs?limit=5'); } catch { return; }
   LIMITS = { ...LIMITS, ...data };
   if (!$('pdfFile').files[0]) showFile();
-  const list = data.jobs;
-  $('jobsBox').hidden = list.length === 0;
-  $('jobsNote').textContent = `Tự xoá sau ${data.ttl_hours} giờ`;
-  $('jobList').innerHTML = list.map((j) => {
-    const [cls, label] = jobChip(j);
-    const meta = [j.transactions != null && `${j.transactions} giao dịch`, j.template, fmtAgo(j.created_at)].filter(Boolean).join(' · ');
-    return `<li class="${j.id === jobId ? 'active' : ''}"><a href="#${j.id}" onclick="openJob('${j.id}');return false">
-      <span class="jname">${esc(j.filename || 'Sao kê')}</span><span class="jmeta muted small">${esc(meta)}</span>
-      <span class="chip ${cls}">${esc(label)}</span></a></li>`;
-  }).join('');
-  if (list.some((j) => j.state === 'queued' || j.state === 'running')) jobsTimer = setTimeout(loadJobs, 3000);
+  $('jobsBox').hidden = data.jobs.length === 0;
+  $('jobList').innerHTML = data.jobs.map(jobRow).join('');
+  if (!$('tab-history').hidden) loadHistory(true, true);
+  if (data.jobs.some(isActive)) jobsTimer = setTimeout(loadJobs, 3000);
 }
+
+const hist = { items: [], more: false, q: '', seq: 0 };
+async function loadHistory(reset, quiet) {
+  const seq = ++hist.seq;
+  const size = reset ? Math.max(20, quiet ? hist.items.length : 0) : 20;
+  const before = reset || !hist.items.length ? '' : `&before=${hist.items[hist.items.length - 1].created_at}`;
+  let data;
+  try { data = await api(`api/jobs?limit=${Math.min(size, 100)}${before}&q=${encodeURIComponent(hist.q)}`); } catch (err) {
+    if (!quiet) toast(err.message, 'err');
+    return;
+  }
+  if (seq !== hist.seq) return;                        // a newer search answered first
+  LIMITS = { ...LIMITS, ...data };
+  hist.items = reset ? data.jobs : hist.items.concat(data.jobs);
+  hist.more = data.has_more;
+  $('histList').innerHTML = hist.items.map(jobRow).join('');
+  $('histList').hidden = hist.items.length === 0;
+  $('histMore').hidden = !hist.more;
+  $('histCount').textContent = hist.items.length ? `${hist.items.length}${hist.more ? '+' : ''} tệp` : '';
+  $('histEmpty').hidden = hist.items.length > 0;
+  $('histEmpty').textContent = hist.q ? `Không có tệp nào tên chứa “${hist.q}”.` : 'Chưa có sao kê nào. Chuyển đổi tệp đầu tiên ở tab Chuyển đổi.';
+  $('histNote').textContent = `Kết quả của mỗi sao kê được lưu ${keepText()} để bạn mở lại, sửa ô và tải file output. ` +
+    `Ảnh trang gốc tự xoá sau ${LIMITS.ttl_hours} giờ; tệp PDF gốc bị xoá ngay khi xử lý xong.`;
+}
+$('histMore').onclick = () => loadHistory(false);
+let searchTimer = null;
+$('histSearch').oninput = (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { hist.q = e.target.value.trim(); loadHistory(true); }, 250);
+};
 
 // the worker reports a fraction per stage; turn it into one bar that only moves forward
 const STAGE_SPAN = { start: [0.02, 0.02], requeued: [0, 0], analyze: [0.04, 0.04], ocr: [0.06, 0.7], parse: [0.74, 0.74],
@@ -297,13 +342,15 @@ function overall(st) {
   return from + (to - from) * (st.progress || 0);
 }
 
+let jobImages = true;      // page images are deleted after JOB_TTL_HOURS; the saved result stays
 window.openJob = (id) => {
-  jobId = id; result = null; preview = null;
-  location.hash = id;
+  jobId = id; result = null; preview = null; jobImages = true;
+  if ($('tab-convert').hidden) showTab('convert');
+  location.hash = id; $('imgNote').hidden = true;
   $('job').hidden = false; $('progress').hidden = false; $('progress').classList.remove('err'); $('dl').hidden = true;
   $('review').hidden = true; $('previewCard').hidden = true; $('checks').innerHTML = '';
   $('jobTitle').textContent = 'Đang mở…'; $('jobMeta').textContent = ''; $('pbar').style.width = '0%'; $('pmsg').textContent = '';
-  document.querySelectorAll('#jobList li').forEach((li) => li.classList.toggle('active', li.querySelector('a').hash === `#${id}`));
+  document.querySelectorAll('.joblist li').forEach((li) => li.classList.toggle('active', li.querySelector('a').hash === `#${id}`));
   $('job').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   poll();
 };
@@ -318,7 +365,16 @@ async function poll() {
   if (id !== jobId) return;
   $('jobTitle').textContent = st.filename || 'Sao kê';
   $('jobMeta').textContent = `Template: ${st.template || ''}`;
-  if (st.state === 'done') { $('progress').hidden = true; loadJobs(); return loadJob(); }
+  if (st.state === 'done') {
+    $('progress').hidden = true; jobImages = st.images !== false;
+    $('imgNote').hidden = jobImages;
+    $('imgNote').textContent = `Ảnh trang gốc của tệp này đã tự xoá sau ${LIMITS.ttl_hours} giờ. Bảng kết quả, việc sửa ô và file output vẫn dùng được.`;
+    loadJobs();
+    return loadJob().catch((err) => {
+      if (id !== jobId) return;
+      $('jobMeta').textContent = ''; toast(`Không mở lại được kết quả: ${err.message}`, 'err');
+    });
+  }
   if (st.state === 'error') {
     $('progress').classList.add('err'); $('pbar').style.width = '100%';
     $('pmsg').textContent = `Không xử lý được: ${st.error}`;
@@ -370,8 +426,9 @@ function renderCards() {
     return `<div class="rc">
       <div><b>Dòng ${t.stt}</b> · ${CELL_VI[cell] || cell} · trang ${t.page}
         <span class="muted small">· đọc lần 1: ${raw === null || raw === undefined ? '(không đọc được)' : esc(raw)}</span></div>
-      <img src="api/jobs/${jobId}/crops/${t.stt}_${cell}.png" alt="Ảnh gốc" onclick="showCell(${t.stt}, '${cell}')"
-        onerror="this.replaceWith(Object.assign(document.createElement('a'),{href:'#',className:'small',textContent:'Xem trên trang gốc',onclick:()=>{showCell(${t.stt},'${cell}');return false}}))">
+      ${jobImages ? `<img src="api/jobs/${jobId}/crops/${t.stt}_${cell}.png" alt="Ảnh gốc" onclick="showCell(${t.stt}, '${cell}')"
+        onerror="this.replaceWith(Object.assign(document.createElement('a'),{href:'#',className:'small',textContent:'Xem trên trang gốc',onclick:()=>{showCell(${t.stt},'${cell}');return false}}))">`
+    : '<div class="note">Ảnh gốc đã tự xoá: đối chiếu với sao kê của bạn.</div>'}
       <div class="row">
         <input value="${esc(cellValue(t, cell))}" data-stt="${t.stt}" data-cell="${cell}"
           onkeydown="if(event.key==='Enter'){event.preventDefault();confirmCell(${t.stt}, '${cell}')}">
@@ -419,6 +476,7 @@ $('copyAll').onclick = (e) => {
 };
 
 window.showCell = (stt, cell) => {
+  if (!jobImages) return;                              // nothing to show any more
   const t = result.transactions[stt - 1];
   const b = t.cells[cell] || t.cells.balance || t.cells.description;
   if (!b) return;

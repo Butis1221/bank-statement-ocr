@@ -395,7 +395,31 @@ func (a *App) jobJSON(r *http.Request, j *Job) map[string]any {
 	if j.Summary != nil {
 		out["summary"] = j.Summary
 	}
+	if j.State == "done" {
+		// page images are deleted after JOB_TTL_HOURS; the result itself stays in the history
+		_, err := os.Stat(filepath.Join(a.jobsDir(), j.ID, "pages"))
+		out["images"] = err == nil
+	}
 	return out
+}
+
+// ensureJobFile makes sure a finished job's file is on disk, rebuilding it from the saved result
+// when the files are gone (server restart on a host without a persistent disk, or expiry).
+func (a *App) ensureJobFile(r *http.Request, j *Job, path string) bool {
+	exists := func() bool {
+		st, err := os.Stat(path)
+		return err == nil && !st.IsDir()
+	}
+	if exists() {
+		return true
+	}
+	if j.State != "done" {
+		return false
+	}
+	if _, err := a.ocr.postJSON(r.Context(), "/internal/jobs/"+j.ID+"/restore", []byte("{}")); err != nil {
+		return false
+	}
+	return exists()
 }
 
 func (a *App) getJob(w http.ResponseWriter, r *http.Request) {
@@ -413,11 +437,22 @@ func (a *App) getJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// listJobs is the account's history: newest first, ?limit=, ?before=<created_at> to page, ?q= file name.
 func (a *App) listJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := a.store.ListJobs(r.Context(), ownerOf(r), 30)
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	before, _ := strconv.ParseFloat(q.Get("before"), 64)
+	jobs, err := a.store.ListJobs(r.Context(), ownerOf(r), limit+1, before, strings.TrimSpace(q.Get("q")))
 	if err != nil {
 		failErr(w, err)
 		return
+	}
+	more := len(jobs) > limit
+	if more {
+		jobs = jobs[:limit]
 	}
 	out := make([]map[string]any, 0, len(jobs))
 	for i := range jobs {
@@ -428,17 +463,23 @@ func (a *App) listJobs(w http.ResponseWriter, r *http.Request) {
 			item["error"] = j.Error
 		}
 		var s struct {
-			Transactions *int `json:"transactions"`
-			ReviewCells  *int `json:"review_cells"`
+			Transactions *int    `json:"transactions"`
+			ReviewCells  *int    `json:"review_cells"`
+			Bank         *string `json:"bank"`
+			AccountNo    *string `json:"account_no"`
+			PeriodFrom   *string `json:"period_from"`
+			PeriodTo     *string `json:"period_to"`
+			Pages        *int    `json:"pages"`
 		}
 		if j.Summary != nil && json.Unmarshal(j.Summary, &s) == nil {
-			item["transactions"], item["review_cells"] = s.Transactions, s.ReviewCells
+			item["transactions"], item["review_cells"], item["pages"] = s.Transactions, s.ReviewCells, s.Pages
+			item["bank"], item["account_no"], item["period_from"], item["period_to"] = s.Bank, s.AccountNo, s.PeriodFrom, s.PeriodTo
 		}
 		out = append(out, item)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "ttl_hours": a.cfg.JobTTLHours,
-		"max_upload_mb": a.cfg.MaxUploadMB, "max_active": a.cfg.MaxActiveJobs})
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "has_more": more, "ttl_hours": a.cfg.JobTTLHours,
+		"history_days": a.cfg.HistoryDays, "max_upload_mb": a.cfg.MaxUploadMB, "max_active": a.cfg.MaxActiveJobs})
 }
 
 func (a *App) deleteJob(w http.ResponseWriter, r *http.Request) {
@@ -466,11 +507,11 @@ func serveJobFile(w http.ResponseWriter, r *http.Request, path, cache string) bo
 // jobFile serves a JSON file the worker wrote (result.json, preview.json).
 func (a *App) jobFile(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, dir, ok := a.ownedJob(w, r)
+		j, dir, ok := a.ownedJob(w, r)
 		if !ok {
 			return
 		}
-		if !serveJobFile(w, r, filepath.Join(dir, name), "no-store") {
+		if !a.ensureJobFile(r, j, filepath.Join(dir, name)) || !serveJobFile(w, r, filepath.Join(dir, name), "no-store") {
 			fail(w, http.StatusConflict, "Job chưa xong")
 		}
 	}
@@ -485,6 +526,7 @@ func (a *App) jobOutput(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Format string `json:"format"`
 	}
+	a.ensureJobFile(r, j, filepath.Join(dir, "result.json")) // brings template.json and the output back too
 	raw, _ := os.ReadFile(filepath.Join(dir, "template.json"))
 	_ = json.Unmarshal(raw, &tpl)
 	if tpl.Format != "xls" {
@@ -550,6 +592,7 @@ func (a *App) jobCorrections(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "Dữ liệu gửi lên không hợp lệ")
 		return
 	}
+	a.ensureJobFile(r, j, filepath.Join(a.jobsDir(), j.ID, "result.json"))
 	summary, err := a.ocr.postJSON(r.Context(), "/internal/jobs/"+j.ID+"/corrections", body)
 	if err != nil {
 		failErr(w, err)

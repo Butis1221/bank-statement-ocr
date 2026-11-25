@@ -29,8 +29,9 @@ Mỗi tài khoản Google chỉ thấy template và kết quả của chính mì
 - Không commit `.env`, file sao kê thật (`*.pdf`), file Excel kết quả. `.gitignore` đã chặn sẵn — đừng `git add -f`.
 - Mật khẩu, token Cloudflare/ngrok: **người dùng tự tạo và tự dán** vào `.env`. Agent không tự đăng ký tài khoản,
   không tự nhập thẻ/mật khẩu vào trang web nào.
-- Tệp sao kê tải lên tự xoá sau `JOB_TTL_HOURS` (mặc định 24h). PDF gốc bị xoá ngay sau khi xử lý xong,
-  chỉ giữ ảnh trang để đối chiếu.
+- PDF gốc bị xoá ngay sau khi xử lý xong. Ảnh trang (để đối chiếu) tự xoá sau `JOB_TTL_HOURS` (mặc định 24h).
+  Kết quả đọc (giao dịch, kiểm tra số dư) được lưu trong Postgres theo từng tài khoản trong `HISTORY_DAYS` ngày (mặc định 90,
+  0 = đến khi người dùng xoá) để xem lại; người dùng xoá được bất cứ lúc nào. Trang `/privacy` nêu đúng các thời hạn này.
 
 ---
 
@@ -180,6 +181,8 @@ Cách dùng (nói với người dùng): mở URL → **Đăng nhập với Goog
 2. Tab **Chuyển đổi** → chọn template → chọn PDF (nhập mật khẩu PDF nếu có) → Chuyển đổi.
 3. Xem các ô **Cần kiểm tra** (có ảnh gốc), xác nhận/sửa → **Tải file output** (cùng định dạng template),
    hoặc bấm **Copy** ở đầu cột để dán thẳng vào Excel.
+4. Tab **Lịch sử**: mọi sao kê đã chuyển đổi (tìm theo tên tệp). Mở lại để xem bảng, sửa ô, tải lại file output.
+   Kết quả được giữ `HISTORY_DAYS` ngày (mặc định 90); ảnh trang gốc chỉ giữ `JOB_TTL_HOURS` giờ (mặc định 24).
 
 ## 8. Xử lý sự cố
 
@@ -278,7 +281,8 @@ Lưu ý gói free:
 - **Ngủ sau 15 phút** không có truy cập; lần mở đầu tiên sau đó mất thêm thời gian để thức dậy (xem bảng đo). Job đang chạy vẫn tiếp tục
   khi trình duyệt còn mở trang (trang hỏi trạng thái mỗi giây); đóng trang lâu hơn 15 phút thì job có thể bị dừng và được đưa lại hàng đợi khi service thức dậy.
 - **750 giờ chạy/tháng cho cả workspace**: nhiều service free trong cùng workspace dùng chung quota này.
-- Đĩa không bền: kết quả mất khi service khởi động lại hoặc deploy (template vẫn còn trong Neon).
+- Đĩa không bền: ảnh trang mất khi service khởi động lại hoặc deploy. Kết quả thì **không mất**: nó nằm trong Neon (bảng `job_results`)
+  và được dựng lại khi người dùng mở lại sao kê trong tab Lịch sử.
 - Neon free: 100 CU-giờ/tháng/project; compute tự ngủ sau 5 phút không có truy vấn, nên chỉ tốn khi Render đang thức.
 - Biểu đồ RAM/CPU của Render chỉ có ở gói trả phí; bộ nhớ đỉnh mỗi tệp được ghi trong `summary.worker.peak_rss_mb` của job.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,13 +51,16 @@ type Store interface {
 
 	CreateJob(ctx context.Context, j *Job, pdfPassword, bank string) error
 	GetJob(ctx context.Context, id string) (*Job, error)
-	ListJobs(ctx context.Context, owner string, limit int) ([]Job, error)
+	// ListJobs: newest first; before > 0 pages back in time, query filters on the file name.
+	ListJobs(ctx context.Context, owner string, limit int, before float64, query string) ([]Job, error)
 	CountActive(ctx context.Context, owner string) (int, error)
 	QueueStats(ctx context.Context) (queued, running int, err error)
 	QueueAhead(ctx context.Context, createdAt float64) (int, error)
 	SetSummary(ctx context.Context, id string, summary json.RawMessage) error
 	DeleteJob(ctx context.Context, id string) error
-	ExpiredJobs(ctx context.Context, cutoff float64) ([]string, error)
+	// DeleteExpiredJobs removes history older than historyCutoff (0 = keep) and unfinished or failed
+	// jobs older than ttlCutoff; returns the ids so their files can be removed too.
+	DeleteExpiredJobs(ctx context.Context, historyCutoff, ttlCutoff float64) ([]string, error)
 	RequeueStale(ctx context.Context, staleBefore float64, maxAttempts int) (requeued, failed int64, err error)
 }
 
@@ -85,6 +89,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   updated_at DOUBLE PRECISION NOT NULL, finished_at DOUBLE PRECISION);
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (created_at) WHERE state = 'queued';
 CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at DESC);
+
+-- the saved content of a finished statement (written by the OCR worker): what is needed to show it
+-- again and rebuild its output after the files on disk are gone. No page images, no PDF.
+CREATE TABLE IF NOT EXISTS job_results (
+  job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+  result BYTEA NOT NULL, template TEXT NOT NULL, template_file BYTEA,
+  updated_at DOUBLE PRECISION NOT NULL);
 `
 
 func newPGStore(ctx context.Context, cfg Config) (*pgStore, error) {
@@ -227,8 +238,11 @@ func (s *pgStore) GetJob(ctx context.Context, id string) (*Job, error) {
 	return scanJob(s.db.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=$1`, id))
 }
 
-func (s *pgStore) ListJobs(ctx context.Context, owner string, limit int) ([]Job, error) {
-	rows, err := s.db.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE owner=$1 ORDER BY created_at DESC LIMIT $2`, owner, limit)
+func (s *pgStore) ListJobs(ctx context.Context, owner string, limit int, before float64, query string) ([]Job, error) {
+	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
+	rows, err := s.db.Query(ctx, `SELECT `+jobCols+` FROM jobs
+		WHERE owner=$1 AND ($3 = 0 OR created_at < $3) AND ($4 = '%%' OR filename ILIKE $4)
+		ORDER BY created_at DESC LIMIT $2`, owner, limit, before, like)
 	if err != nil {
 		return nil, err
 	}
@@ -270,8 +284,9 @@ func (s *pgStore) DeleteJob(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *pgStore) ExpiredJobs(ctx context.Context, cutoff float64) ([]string, error) {
-	rows, err := s.db.Query(ctx, `SELECT id FROM jobs WHERE created_at < $1 AND state <> 'running' LIMIT 500`, cutoff)
+func (s *pgStore) DeleteExpiredJobs(ctx context.Context, historyCutoff, ttlCutoff float64) ([]string, error) {
+	rows, err := s.db.Query(ctx, `DELETE FROM jobs WHERE state <> 'running'
+		AND (created_at < $1 OR (state <> 'done' AND created_at < $2)) RETURNING id`, historyCutoff, ttlCutoff)
 	if err != nil {
 		return nil, err
 	}

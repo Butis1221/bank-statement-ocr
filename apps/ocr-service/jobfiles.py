@@ -26,6 +26,9 @@ def summary(res: StatementResult) -> dict:
     for t in res.transactions:
         counts[t.status] = counts.get(t.status, 0) + 1
     return {'bank': res.bank, 'pages': res.pages, 'source_type': res.source_type, 'engine': res.engine,
+            'account_no': res.account_no, 'account_holder': res.account_holder,
+            'period_from': res.period_from and res.period_from.isoformat(),
+            'period_to': res.period_to and res.period_to.isoformat(),
             'transactions': len(res.transactions), 'status_counts': counts,
             'review_cells': sum(len(t.review_cells) for t in res.transactions),
             'checks': [c.model_dump() for c in res.reconciliation.checks], 'timings': res.timings}

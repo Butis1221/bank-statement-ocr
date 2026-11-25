@@ -345,8 +345,14 @@ func (a *App) readIDToken(idToken, nonce string) (map[string]any, error) {
 
 func (a *App) authStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	scan := true // what the landing page may promise; unknown (worker not reachable) counts as yes
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if m, err := a.ocr.Meta(ctx); err == nil && m.AllowScan != nil {
+		scan = *m.AllowScan
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"google": a.googleEnabled(), "password": a.adminPasswordSet(),
-		"required": a.authRequired(), "user": a.identify(r)})
+		"required": a.authRequired(), "user": a.identify(r), "scan": scan})
 }
 
 func (a *App) googleLogin(w http.ResponseWriter, r *http.Request) {

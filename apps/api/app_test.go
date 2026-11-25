@@ -118,16 +118,20 @@ func (s *memStore) GetJob(_ context.Context, id string) (*Job, error) {
 	return nil, nil
 }
 
-func (s *memStore) ListJobs(_ context.Context, owner string, limit int) ([]Job, error) {
+func (s *memStore) ListJobs(_ context.Context, owner string, limit int, before float64, query string) ([]Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []Job{}
 	for _, j := range s.jobs {
-		if j.Owner == owner {
+		if j.Owner == owner && (before == 0 || j.CreatedAt < before) &&
+			strings.Contains(strings.ToLower(j.Filename), strings.ToLower(query)) {
 			out = append(out, *j)
 		}
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].CreatedAt > out[k].CreatedAt })
+	if len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 
@@ -186,13 +190,14 @@ func (s *memStore) DeleteJob(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *memStore) ExpiredJobs(_ context.Context, cutoff float64) ([]string, error) {
+func (s *memStore) DeleteExpiredJobs(_ context.Context, historyCutoff, ttlCutoff float64) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var ids []string
 	for id, j := range s.jobs {
-		if j.CreatedAt < cutoff && j.State != "running" {
+		if j.State != "running" && (j.CreatedAt < historyCutoff || (j.State != "done" && j.CreatedAt < ttlCutoff)) {
 			ids = append(ids, id)
+			delete(s.jobs, id)
 		}
 	}
 	return ids, nil
@@ -217,10 +222,11 @@ type rig struct {
 	app   *App
 	store *memStore
 	srv   *httptest.Server
+	saved map[string]bool // job ids whose result is in the (fake) history
 }
 
-// fakeOCR stands in for the Python service.
-func fakeOCR(t *testing.T, wantToken string) *httptest.Server {
+// fakeOCR stands in for the Python service. Its restore writes a job's files back, like the real one.
+func fakeOCR(t *testing.T, wantToken string, jobsDir *string, saved map[string]bool) *httptest.Server {
 	mux := http.NewServeMux()
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +240,7 @@ func fakeOCR(t *testing.T, wantToken string) *httptest.Server {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true}`) })
 	mux.HandleFunc("GET /internal/meta", guard(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"sources":{"date":"Ngày","amount":"Số tiền","description":"Diễn giải","value_date":"Ngày hiệu lực"},
-			"default_template":{"id":"default","name":"Mặc định","format":"xlsx","mapping":{"A":"date"}}}`)
+			"allow_scan":false,"default_template":{"id":"default","name":"Mặc định","format":"xlsx","mapping":{"A":"date"}}}`)
 	}))
 	mux.HandleFunc("POST /internal/templates/prepare", guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -252,6 +258,20 @@ func fakeOCR(t *testing.T, wantToken string) *httptest.Server {
 			"template": map[string]any{"format": "xlsx", "sheet": "S", "mapping": mapping},
 			"file_b64": base64.StdEncoding.EncodeToString([]byte("workbook-bytes"))})
 		_, _ = w.Write(out)
+	}))
+	mux.HandleFunc("POST /internal/jobs/{id}/restore", guard(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !saved[id] {
+			http.Error(w, `{"detail":"Kết quả của tệp này không còn được lưu."}`, http.StatusNotFound)
+			return
+		}
+		dir := filepath.Join(*jobsDir, id)
+		_ = os.MkdirAll(dir, 0o755)
+		for name, content := range map[string]string{"result.json": `{"transactions":["restored"]}`, "preview.json": `{"rows":[]}`,
+			"template.json": `{"name":"Mặc định","format":"xlsx"}`, "output.xlsx": "XLSX"} {
+			_ = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644)
+		}
+		fmt.Fprint(w, `{"restored":true}`)
 	}))
 	mux.HandleFunc("POST /internal/jobs/{id}/corrections", guard(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"transactions":3,"review_cells":0,"checks":[]}`)
@@ -271,9 +291,10 @@ func newRig(t *testing.T, mod func(*Config)) *rig {
 	_ = os.WriteFile(filepath.Join(web, "privacy.html"), []byte("giữ __TTL_HOURS__ giờ, phiên __SESSION_DAYS__ ngày, liên hệ __CONTACT__"), 0o644)
 	_ = os.WriteFile(filepath.Join(web, "terms.html"), []byte("điều khoản"), 0o644)
 	_ = os.WriteFile(filepath.Join(web, "static", "app.js"), []byte("loadTemplates()"), 0o644)
-	ocr := fakeOCR(t, "tok")
-	cfg := Config{DataDir: filepath.Join(dir, "data"), WebDir: web, OCRURL: ocr.URL, InternalToken: "tok",
-		SessionSecret: "test-key", SessionDays: 30, JobTTLHours: 24, MaxUploadMB: 1, MaxActiveJobs: 2, MaxQueue: 100}
+	jobsDir, saved := filepath.Join(dir, "data", "jobs"), map[string]bool{}
+	ocr := fakeOCR(t, "tok", &jobsDir, saved)
+	cfg := Config{DataDir: filepath.Join(dir, "data"), WebDir: web, OCRURL: ocr.URL, InternalToken: "tok", SessionSecret: "test-key",
+		SessionDays: 30, JobTTLHours: 24, HistoryDays: 90, MaxUploadMB: 1, MaxActiveJobs: 2, MaxQueue: 100}
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -281,7 +302,7 @@ func newRig(t *testing.T, mod func(*Config)) *rig {
 	app := newApp(cfg, store, newOCR(cfg))
 	srv := httptest.NewServer(app.handler())
 	t.Cleanup(srv.Close)
-	return &rig{t: t, app: app, store: store, srv: srv}
+	return &rig{t: t, app: app, store: store, srv: srv, saved: saved}
 }
 
 func withGoogle(c *Config) { c.GoogleClientID, c.GoogleClientSecret = clientID, "shh" }
@@ -378,6 +399,8 @@ func TestLocalInstallWithoutSignIn(t *testing.T) {
 	want(t, resp.StatusCode == 404, "directory listing must be off: %d", resp.StatusCode)
 	_, body = g.do(c, "GET", "/privacy", nil)
 	want(t, strings.Contains(body, "giữ 24 giờ, phiên 30 ngày, liên hệ quản trị viên"), "privacy page settings: %q", body)
+	_, body = g.do(c, "GET", "/auth/status", nil)
+	want(t, strings.Contains(body, `"scan":false`), "status tells the landing page that scans are off: %s", body)
 }
 
 func TestAdminPassword(t *testing.T) {
@@ -666,18 +689,105 @@ func TestTemplateEditAndOCRErrors(t *testing.T) {
 	want(t, strings.Contains(out, `"ok":true`) && strings.Contains(out, `"ocr":"error`), "health reports the OCR service: %s", out)
 }
 
-func TestCleanupDeletesExpiredJobs(t *testing.T) {
+func TestHistorySurvivesLostFilesAndExpires(t *testing.T) {
 	g := newRig(t, nil)
 	c := g.client()
-	body, ctype := upload(nil, "ok.pdf", []byte("%PDF-1.7"))
-	_, out := g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
-	jid := decode(t, out)["id"].(string)
-	g.app.cleanup(context.Background())
-	_, err := os.Stat(filepath.Join(g.app.jobsDir(), jid))
-	want(t, err == nil, "a fresh job must survive cleanup")
+	ctx := context.Background()
+	exists := func(parts ...string) bool {
+		_, err := os.Stat(filepath.Join(append([]string{g.app.jobsDir()}, parts...)...))
+		return err == nil
+	}
+	post := func(name string) string {
+		body, ctype := upload(nil, name, []byte("%PDF-1.7"))
+		_, out := g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+		return decode(t, out)["id"].(string)
+	}
+	jid := post("sao ke thang 10.pdf")
+	g.app.cleanup(ctx)
+	want(t, exists(jid, "input.pdf"), "a fresh job must survive cleanup")
+
+	// the worker finishes: result saved to the history, page images on disk
+	g.store.finish(jid)
+	g.store.jobs[jid].Summary = json.RawMessage(`{"transactions":40,"review_cells":2,"bank":"Sacombank","account_no":"0603","period_from":"2026-07-01","period_to":"2026-09-30","pages":2}`)
+	g.saved[jid] = true
+	_ = os.MkdirAll(filepath.Join(g.app.jobsDir(), jid, "pages"), 0o755)
+	_ = os.WriteFile(filepath.Join(g.app.jobsDir(), jid, "result.json"), []byte(`{"transactions":["original"]}`), 0o644)
+	_, out := g.do(c, "GET", "/api/jobs/"+jid, nil)
+	want(t, decode(t, out)["images"] == true, "images flag while the pages are there: %s", out)
+
+	// the list shows what the statement was
+	_, out = g.do(c, "GET", "/api/jobs?q=THANG", nil)
+	list := decode(t, out)
+	item := list["jobs"].([]any)[0].(map[string]any)
+	want(t, item["bank"] == "Sacombank" && item["account_no"] == "0603" && item["period_to"] == "2026-09-30" && item["transactions"] == float64(40),
+		"history item: %s", out)
+	want(t, list["history_days"] == float64(90) && list["has_more"] == false, "list info: %s", out)
+	_, out = g.do(c, "GET", "/api/jobs?q=khong-co", nil)
+	want(t, len(decode(t, out)["jobs"].([]any)) == 0, "search must filter: %s", out)
+
+	// the server restarts on a host without a persistent disk: everything on disk is gone
+	_ = os.RemoveAll(filepath.Join(g.app.jobsDir(), jid))
+	_, out = g.do(c, "GET", "/api/jobs/"+jid, nil)
+	want(t, decode(t, out)["state"] == "done" && decode(t, out)["images"] == false, "status after the files are gone: %s", out)
+	resp, out := g.do(c, "GET", "/api/jobs/"+jid+"/result", nil)
+	want(t, resp.StatusCode == 200 && strings.Contains(out, "restored"), "result rebuilt from the history: %d %s", resp.StatusCode, out)
+	_ = os.RemoveAll(filepath.Join(g.app.jobsDir(), jid))
+	resp, out = g.do(c, "GET", "/api/jobs/"+jid+"/output", nil)
+	want(t, resp.StatusCode == 200 && out == "XLSX" && strings.Contains(resp.Header.Get("Content-Disposition"), "sao%20ke%20thang%2010__M"),
+		"output rebuilt: %d %q %s", resp.StatusCode, out, resp.Header.Get("Content-Disposition"))
+
+	// after JOB_TTL_HOURS the images go, the history entry stays
+	_ = os.MkdirAll(filepath.Join(g.app.jobsDir(), jid, "pages"), 0o755)
+	_ = os.WriteFile(filepath.Join(g.app.jobsDir(), jid, "input.pdf"), []byte("x"), 0o644)
 	g.store.jobs[jid].CreatedAt = nowSec() - 25*3600
-	g.app.cleanup(context.Background())
-	_, err = os.Stat(filepath.Join(g.app.jobsDir(), jid))
-	j, _ := g.store.GetJob(context.Background(), jid)
-	want(t, os.IsNotExist(err) && j == nil, "an expired job and its files must be deleted")
+	g.app.cleanup(ctx)
+	j, _ := g.store.GetJob(ctx, jid)
+	want(t, j != nil && !exists(jid, "pages") && !exists(jid, "input.pdf") && exists(jid, "result.json"),
+		"after 25 h: images and PDF removed, history kept")
+	resp, _ = g.do(c, "GET", "/api/jobs/"+jid+"/preview", nil)
+	want(t, resp.StatusCode == 200, "an old statement still opens: %d", resp.StatusCode)
+
+	// a failed job has nothing worth keeping after the TTL; a finished one leaves after HISTORY_DAYS
+	failed := post("hong.pdf")
+	g.store.jobs[failed].State, g.store.jobs[failed].CreatedAt = "error", nowSec()-25*3600
+	g.store.jobs[jid].CreatedAt = nowSec() - 91*86400
+	g.app.cleanup(ctx)
+	j, _ = g.store.GetJob(ctx, jid)
+	f, _ := g.store.GetJob(ctx, failed)
+	want(t, j == nil && f == nil && !exists(jid) && !exists(failed), "expired history and failed jobs are deleted with their files")
+
+	// HISTORY_DAYS=0: kept until the user deletes it
+	keep := post("giu.pdf")
+	g.store.finish(keep)
+	g.store.jobs[keep].CreatedAt = nowSec() - 400*86400
+	g.app.cfg.HistoryDays = 0
+	g.app.cleanup(ctx)
+	j, _ = g.store.GetJob(ctx, keep)
+	want(t, j != nil, "with HISTORY_DAYS=0 nothing expires")
+
+	// a result that was never saved cannot be rebuilt: a clear answer, not a hang
+	lost := post("mat.pdf")
+	g.store.finish(lost)
+	_ = os.RemoveAll(filepath.Join(g.app.jobsDir(), lost))
+	resp, _ = g.do(c, "GET", "/api/jobs/"+lost+"/result", nil)
+	want(t, resp.StatusCode == 409, "unsaved result: %d", resp.StatusCode)
+}
+
+func TestHistoryPaging(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.MaxActiveJobs = 0 })
+	c := g.client()
+	for i := 0; i < 5; i++ {
+		body, ctype := upload(nil, fmt.Sprintf("f%d.pdf", i), []byte("%PDF-1.7"))
+		g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+		time.Sleep(2 * time.Millisecond)
+	}
+	_, out := g.do(c, "GET", "/api/jobs?limit=2", nil)
+	page := decode(t, out)
+	jobs := page["jobs"].([]any)
+	want(t, len(jobs) == 2 && page["has_more"] == true && jobs[0].(map[string]any)["filename"] == "f4.pdf", "first page: %s", out)
+	last := jobs[1].(map[string]any)["created_at"].(float64)
+	_, out = g.do(c, "GET", fmt.Sprintf("/api/jobs?limit=10&before=%f", last), nil)
+	page = decode(t, out)
+	jobs = page["jobs"].([]any)
+	want(t, len(jobs) == 3 && page["has_more"] == false && jobs[0].(map[string]any)["filename"] == "f2.pdf", "second page: %s", out)
 }

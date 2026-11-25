@@ -148,6 +148,42 @@ def test_corrections(client, statement):
     assert client.post('/internal/jobs/..%2F..%2Fetc/corrections', json={'corrections': []}).status_code == 404
 
 
+class MemArchive:
+    def __init__(self):
+        self.rows = {}
+
+    def save(self, job_id, result_json, template_json, template_file):
+        self.rows[job_id] = (result_json, template_json, template_file)
+
+    def load(self, job_id):
+        return self.rows.get(job_id)
+
+
+def test_history_restore_after_the_files_are_gone(client, statement, monkeypatch):
+    import shutil
+    tx, pdf = statement
+    mem = MemArchive()
+    monkeypatch.setattr(main, '_archive', mem)
+    tpl, fb = prepare(client, example_xlsx(), 'NKV.xlsx', 'NKV', '{"D":"date","G":"description","F":"amount"}')
+    job_id, d, summary = submit(pdf, tpl, fb)
+    assert summary['account_no'] == '060324600000' and summary['period_from'] == '2026-07-01'
+    main.archive_job(job_id, d)                       # what the queue worker does when a job finishes
+    assert client.post(f'/internal/jobs/{job_id}/restore').json() == {'restored': False}    # nothing to do
+
+    # a correction updates the saved copy
+    client.post(f'/internal/jobs/{job_id}/corrections', json={'corrections': [{'stt': 2, 'cell': 'description', 'value': 'DA SUA'}]})
+    shutil.rmtree(d)                                  # server restarted / files expired
+    assert client.post(f'/internal/jobs/{job_id}/corrections', json={'corrections': []}).status_code == 404
+    assert client.post(f'/internal/jobs/{job_id}/restore').json() == {'restored': True}
+    ws = load_workbook(d / 'output.xlsx')['KTSC']
+    assert ws.max_row == 41 and ws['G3'].value == 'DA SUA' and ws['F2'].value == (tx[0]['debit'] or tx[0]['credit'])
+    assert len(json.loads((d / 'preview.json').read_text())['rows']) == 40
+    assert not (d / 'pages').exists() and not (d / 'input.pdf').exists()      # images and the PDF are not kept
+
+    assert client.post('/internal/jobs/' + 'a' * 32 + '/restore').status_code == 404
+    assert client.post('/internal/jobs/..%2Fx/restore').status_code == 404
+
+
 def test_internal_token(client, monkeypatch):
     monkeypatch.setattr(main.settings, 'internal_token', 's3cret')
     assert client.get('/health').status_code == 200                       # health stays open for probes

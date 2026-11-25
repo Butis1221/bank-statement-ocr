@@ -25,7 +25,8 @@ type Config struct {
 	PublicURL          string // https://… when the app has a fixed address
 	ContactEmail       string // shown on the privacy / terms pages
 
-	JobTTLHours   float64 // uploaded statements and results are deleted after this long
+	JobTTLHours   float64 // page images, crops and other files of a job are deleted after this long
+	HistoryDays   float64 // the saved result (database) stays in the account's history this long; 0 = until deleted
 	MaxUploadMB   int
 	MaxActiveJobs int // per account: queued + running at the same time (0 = no limit)
 	MaxQueue      int // whole system: refuse new uploads above this many queued jobs (0 = no limit)
@@ -74,6 +75,7 @@ func loadConfig() Config {
 		ContactEmail:       env("CONTACT_EMAIL", ""),
 
 		JobTTLHours:   envFloat("JOB_TTL_HOURS", 24),
+		HistoryDays:   envFloat("HISTORY_DAYS", 90),
 		MaxUploadMB:   envInt("MAX_UPLOAD_MB", 50),
 		MaxActiveJobs: envInt("MAX_ACTIVE_JOBS", 3),
 		MaxQueue:      envInt("MAX_QUEUE", 200),

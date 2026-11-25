@@ -2,6 +2,7 @@
 # Postgres is external (Neon free): set DATABASE_URL when Render asks for it.
 #
 # Free instance = 512 MB RAM / 0.1 CPU, sleeps after 15 min without traffic (~1 min to wake up).
+# Its disk is wiped on every restart: finished results are kept in Postgres and rebuilt on demand.
 # The settings below keep the service alive on 512 MB: every statement runs in its own process,
 # which is stopped (and the job fails with a clear message) above OCR_MAX_RSS_MB, instead of the
 # whole service running out of memory. Text-layer PDFs fit easily; scanned PDFs need ~0.6–1 GB per
@@ -58,3 +59,5 @@ services:
         value: "4"
       - key: JOB_TTL_HOURS
         value: "24"
+      - key: HISTORY_DAYS            # results stay in the account's history (database) this long
+        value: "90"

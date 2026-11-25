@@ -9,6 +9,10 @@ chọn cột nào lấy *Ngày* (ưu tiên ngày hiệu lực) / *Diễn giải*
 mới lên là ra đúng định dạng ấy — cùng đuôi file, cùng dòng tiêu đề, cùng vị trí cột. Output có 2 sheet:
 sheet dữ liệu theo template và sheet **Cần kiểm tra** (ô chưa xác minh + ảnh cắt từ bản gốc).
 
+**Lịch sử**: kết quả của mỗi sao kê (giao dịch, kiểm tra số dư, template đã dùng) được lưu trong Postgres theo tài khoản,
+nên người dùng mở lại, sửa ô và tải lại file output bất cứ lúc nào trong `HISTORY_DAYS`, kể cả sau khi máy chủ khởi động lại
+và mất đĩa. Tệp PDF gốc bị xoá ngay khi xử lý xong; ảnh trang bị xoá sau `JOB_TTL_HOURS`.
+
 Kiến trúc: **API bằng Go** (`apps/api`: trang web, đăng nhập Google, template, nhận tệp, hàng đợi job) +
 **worker OCR bằng Python** (`apps/ocr-service`: pipeline bên dưới, chạy nhiều worker song song) + **Postgres**
 (template và hàng đợi). Người dùng đăng nhập bằng Google; mỗi tài khoản chỉ thấy dữ liệu của mình. Billing chưa làm.
@@ -83,7 +87,7 @@ CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần ngư
 | Method | Path | |
 |---|---|---|
 | POST | `/api/jobs` | form-data `file` (+ `password`, `bank`, `template_id`) → `{id}`; 429 khi vượt `MAX_ACTIVE_JOBS` |
-| GET | `/api/jobs` | các tệp gần đây của tài khoản |
+| GET | `/api/jobs` | lịch sử của tài khoản, mới nhất trước; `?limit=`, `?before=<created_at>` để xem thêm, `?q=` tìm theo tên tệp |
 | GET | `/api/jobs/{id}` | trạng thái, tiến độ, vị trí trong hàng đợi (`queue_ahead`), tóm tắt kiểm tra |
 | GET | `/api/jobs/{id}/result` | JSON chuẩn hoá (`StatementResult`) |
 | POST | `/api/jobs/{id}/corrections` | `{"corrections":[{"stt":13,"cell":"balance","value":"237841770"}]}` |
@@ -100,7 +104,8 @@ CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần ngư
 ### Cấu hình (biến môi trường)
 `OCR_ENGINE` (`auto`|`paddle`|`rapid`), `PADDLE_DET_MODEL`/`PADDLE_REC_MODEL` (mặc định PP-OCRv6 medium),
 `TESSERACT_LANG` (`eng`; `vie+eng` cho sao kê có dấu), `RENDER_DPI` (300), `FUSE_DESCRIPTIONS` (1),
-`OCR_WORKERS` (3 luồng mỗi tệp), `OCR_JOBS` (1 tệp cùng lúc mỗi worker), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá tài liệu),
+`OCR_WORKERS` (3 luồng mỗi tệp), `OCR_JOBS` (1 tệp cùng lúc mỗi worker), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá ảnh trang và file tạm),
+`HISTORY_DAYS` (90 — kết quả nằm trong Lịch sử của tài khoản; 0 = đến khi người dùng xoá),
 `MAX_UPLOAD_MB` (50), `MAX_ACTIVE_JOBS` (3 tệp đang chờ mỗi tài khoản), `MAX_QUEUE` (200), `INTERNAL_TOKEN` (khoá giữa API và worker),
 `DATABASE_URL` (Postgres cho template và hàng đợi; bắt buộc), `APP_PASSWORD` (mật khẩu quản trị cho `/app` và API, user `admin`; trống = không đặt),
 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (đăng nhập bằng Google), `ALLOWED_EMAILS` (email / @tên-miền được phép; trống = mọi tài khoản),

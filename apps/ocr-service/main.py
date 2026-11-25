@@ -37,13 +37,35 @@ from config import settings
 from corrections import apply_corrections
 from exporters import template_io
 from jobfiles import SPLIT_HINT, job_lock, load_result, save_result, summary
-from jobqueue import JobCancelled, JobQueue
+from jobqueue import Archive, JobCancelled, JobQueue
+from models import StatementResult
 
 log = logging.getLogger('ocr-worker')
 logging.basicConfig(level=logging.INFO)
 HERE = Path(__file__).resolve().parent
 JOBS = settings.data_dir / 'jobs'
 _workers: list[threading.Thread] = []
+_archive = None
+
+
+def archive():
+    """Where finished results are kept for the history (None without a database: tests, CLI)."""
+    global _archive
+    if _archive is None and settings.database_url:
+        _archive = Archive(settings.database_url)
+    return _archive
+
+
+def archive_job(job_id: str, d: Path):
+    """Save the result + template snapshot so the statement can be shown again after its files are gone."""
+    a = archive()
+    if a is None:
+        return
+    try:
+        fb = (d / 'template.bin').read_bytes() if (d / 'template.bin').exists() else None
+        a.save(job_id, (d / 'result.json').read_bytes(), (d / 'template.json').read_text(), fb)
+    except Exception as e:                           # the job itself is fine; only the history copy is missing
+        log.error('job %s: result not saved to the history: %s', job_id, e)
 
 
 def job_dir(job_id: str) -> Path:
@@ -196,6 +218,7 @@ def run_claimed(q, job: dict):
         if reason == 'cancelled':
             return                                   # deleted by the user or taken back by the queue
         if rc == 0 and 'summary' in result:
+            archive_job(job_id, d)
             q.finish(job_id, {**result['summary'], 'worker': {'peak_rss_mb': round(peak), 'seconds': round(secs, 1)}})
         elif d.exists():
             q.fail(job_id, result.get('error') if reason is None and result.get('error') else failure_message(reason, rc, peak))
@@ -259,7 +282,7 @@ def health():
 @app.get('/internal/meta', dependencies=[Depends(internal_only)])
 def meta():
     d = template_io.DEFAULT_TEMPLATE
-    return {'sources': template_io.SOURCES,
+    return {'sources': template_io.SOURCES, 'allow_scan': settings.allow_scan,
             'default_template': {**d, 'columns': [{'letter': l, 'header': h} for l, h in zip('ABCD', d['header_rows'][0])]}}
 
 
@@ -311,4 +334,34 @@ def post_corrections(job_id: str, body: Corrections):
         except ValueError as e:
             raise HTTPException(400, f'Giá trị không hợp lệ: {e}')
         save_result(d, res)
+        archive_job(job_id, d)
     return summary(res)
+
+
+@app.post('/internal/jobs/{job_id}/restore', dependencies=[Depends(internal_only)])
+def restore_job(job_id: str):
+    """Bring a finished job's files back from the history (the server restarted, or they expired)."""
+    if not (len(job_id) == 32 and all(c in '0123456789abcdef' for c in job_id)):
+        raise HTTPException(404, 'Job không tồn tại')
+    d = JOBS / job_id
+
+    def complete():
+        if not ((d / 'result.json').exists() and (d / 'preview.json').exists() and (d / 'template.json').exists()):
+            return False
+        return (d / f"output.{json.loads((d / 'template.json').read_text())['format']}").exists()
+
+    if complete():
+        return {'restored': False}
+    a = archive()
+    saved = a.load(job_id) if a else None
+    if not saved:
+        raise HTTPException(404, 'Kết quả của tệp này không còn được lưu.')
+    result_json, template_json, template_file = saved
+    d.mkdir(parents=True, exist_ok=True)
+    with job_lock(d):
+        if not complete():
+            (d / 'template.json').write_text(template_json)
+            if template_file is not None:
+                (d / 'template.bin').write_bytes(template_file)
+            save_result(d, StatementResult.model_validate_json(result_json))
+    return {'restored': True}
