@@ -72,6 +72,10 @@ cat > "$PLIST" <<PLIST
 PLIST
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do              # bootout finishes asynchronously
+  launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+  sleep 1
+done
 launchctl bootstrap "$DOMAIN" "$PLIST"
 launchctl enable "$DOMAIN/$LABEL"
 echo "Đã cài $LABEL: tự chạy khi đăng nhập, tự khởi động lại nếu dừng."
