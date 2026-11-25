@@ -1,0 +1,84 @@
+"""Financial Validation Engine: pure logic, no OCR needed."""
+from models import Transaction
+from validators.balance import chain_failures, resolve
+
+OPEN = 1_000_000
+
+
+def mk(rows):
+    """rows: (debit, credit, balance) first-pass OCR readings."""
+    out = []
+    for i, (d, c, b) in enumerate(rows, 1):
+        t = Transaction(stt=i, page=1)
+        t.ocr_raw = {'debit': d, 'credit': c, 'balance': b}
+        out.append(t)
+    return out
+
+
+TRUTH = [(100_000, None, 900_000), (None, 500_000, 1_400_000), (200_000, None, 1_200_000),
+         (50_000, None, 1_150_000), (None, 10_000, 1_160_000), (60_000, None, 1_100_000)]
+
+
+def changed_cells_are_marked(txs):
+    for t in txs:
+        for k in ('debit', 'credit', 'balance'):
+            if getattr(t, k) != t.ocr_raw.get(k):
+                assert k in t.fixed_cells or k in t.review_cells or \
+                       (k in ('debit', 'credit') and (t.fixed_cells or t.review_cells)), (t.stt, k)
+
+
+def test_clean_statement_passes():
+    txs = resolve(mk(TRUTH), OPEN)
+    assert all(t.status == 'OK' for t in txs)
+    assert chain_failures(txs, OPEN) == []
+
+
+def test_second_pass_fixes_misread_balance():
+    rows = list(TRUTH)
+    rows[2] = (200_000, None, 1_208_000)                   # 0 read as 8
+    cands = {(2, 'balance'): {1_200_000: ['rapid:otsu', 'tess:up2']}}
+    txs = resolve(mk(rows), OPEN, lambda i, col: cands.get((i, col), {}))
+    assert txs[2].status == 'FIXED' and txs[2].fixed_cells == ['balance']
+    assert txs[2].balance == 1_200_000
+    assert chain_failures(txs, OPEN) == []
+    changed_cells_are_marked(txs)
+
+
+def test_second_pass_ignores_candidates_that_do_not_fit():
+    rows = list(TRUTH)
+    rows[2] = (200_000, None, None)
+    cands = {(2, 'balance'): {1_300_000: ['rapid:up2']}}   # wrong reading: must not be accepted
+    txs = resolve(mk(rows), OPEN, lambda i, col: cands.get((i, col), {}))
+    assert txs[2].status == 'REVIEW'                        # bridged instead, as a suggestion
+    assert txs[2].suggestions['balance'] == 1_200_000
+
+
+def test_stamp_over_several_balances_is_bridged_as_review():
+    rows = list(TRUTH)
+    rows[1] = (None, 500_000, None)
+    rows[2] = (200_000, None, 1_200)                        # partial read under a stamp
+    rows[3] = (50_000, None, None)
+    txs = resolve(mk(rows), OPEN)
+    for i, want in ((1, 1_400_000), (2, 1_200_000), (3, 1_150_000)):
+        assert txs[i].status == 'REVIEW'
+        assert txs[i].balance == want and txs[i].suggestions['balance'] == want
+    assert 'khớp phần đầu' in ' '.join(txs[2].notes)
+    assert txs[4].status == 'OK'
+    assert chain_failures(txs, OPEN) == []
+
+
+def test_wrong_amount_with_confirmed_balance_is_suggested_not_fixed():
+    rows = list(TRUTH)
+    rows[3] = (5_000, None, 1_150_000)                      # amount lost a digit, balance fine
+    txs = resolve(mk(rows), OPEN)
+    assert txs[3].status == 'REVIEW' and txs[3].review_cells == ['debit']
+    assert txs[3].suggestions['debit'] == 50_000
+
+
+def test_unverifiable_row_is_left_for_a_human():
+    rows = list(TRUTH)
+    rows[2] = (None, None, None)
+    rows[3] = (None, None, None)
+    txs = resolve(mk(rows), OPEN)
+    assert txs[2].status == 'REVIEW' and 'balance' in txs[2].review_cells
+    assert not txs[2].suggestions

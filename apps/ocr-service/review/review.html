@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đối chiếu sao kê</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="bar">
+  <div>
+    <a href="/" class="muted small">← Tải tệp khác</a>
+    <h1 id="title">Đang xử lý…</h1>
+    <div id="meta" class="muted small"></div>
+  </div>
+  <div class="actions">
+    <a id="dl" class="btn" href="#" hidden>Tải Excel</a>
+    <button id="del" class="btn ghost">Xóa dữ liệu</button>
+  </div>
+</header>
+
+<main>
+  <section id="progress" class="card">
+    <div class="progress"><div id="pbar"></div></div>
+    <p id="pmsg" class="muted">Đang chờ…</p>
+  </section>
+
+  <section id="checks" class="card" hidden>
+    <h2>Kết quả kiểm tra</h2>
+    <ul id="checklist" class="checks"></ul>
+  </section>
+
+  <section id="review" hidden>
+    <h2>Cần kiểm tra <span id="rcount" class="pill"></span></h2>
+    <p class="muted small">Ô màu cam chưa được xác minh tự động. Giá trị đang điền (nếu có) chỉ là <b>đề xuất</b> — đối chiếu với ảnh gốc rồi bấm Xác nhận, hoặc sửa lại.</p>
+    <div id="cards" class="cards"></div>
+  </section>
+
+  <section id="table" class="card" hidden>
+    <div class="tablebar">
+      <h2>Giao dịch</h2>
+      <select id="filter">
+        <option value="">Tất cả</option>
+        <option value="REVIEW">Cần kiểm tra</option>
+        <option value="FIXED">Đã sửa (OCR lần 2)</option>
+        <option value="CONFIRMED">Đã xác nhận</option>
+        <option value="OK">OK</option>
+      </select>
+      <input id="q" placeholder="Tìm Số GD, diễn giải, số tiền…">
+    </div>
+    <div class="scroll"><table id="tx"><thead><tr>
+      <th>STT</th><th>Ngày GD</th><th>Giờ</th><th>Ngày HL</th><th>Số GD</th><th>Diễn giải</th>
+      <th class="r">Rút</th><th class="r">Gửi</th><th class="r">Số dư</th><th>Trạng thái</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+</main>
+
+<dialog id="pageview">
+  <div class="pv-head"><b id="pv-title"></b><button class="btn ghost" onclick="pageview.close()">Đóng</button></div>
+  <div class="pv-body"><div id="pv-wrap"><img id="pv-img" alt="Trang gốc"><div id="pv-box"></div></div></div>
+</dialog>
+
+<script src="/static/review.js"></script>
+</body>
+</html>

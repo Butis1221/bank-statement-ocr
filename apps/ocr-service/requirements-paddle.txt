@@ -1,0 +1,4 @@
+# Primary engine from the plan (PP-OCRv6). Optional: without it the service falls back to RapidOCR.
+# GPU: replace paddlepaddle with paddlepaddle-gpu matching your CUDA version.
+paddlepaddle>=3.0
+paddleocr>=3.7

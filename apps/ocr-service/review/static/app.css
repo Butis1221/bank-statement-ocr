@@ -1,0 +1,53 @@
+:root {
+  --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #677085; --line: #e3e6ec;
+  --brand: #1f4e78; --review: #f8cbad; --review-ink: #8a3b0f; --fixed: #fff2cc; --ok: #e2efda; --ok-ink: #2d6a1f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink); background: var(--bg); }
+h1 { font-size: 20px; margin: 4px 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+main { padding: 16px 24px 48px; max-width: 1400px; margin: 0 auto; }
+main.narrow { max-width: 560px; padding-top: 64px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+label { display: block; margin-bottom: 12px; font-weight: 600; }
+input, select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; width: 100%; margin-top: 4px; }
+button, .btn { font: inherit; background: var(--brand); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; text-decoration: none; display: inline-block; }
+.btn.ghost, button.ghost { background: transparent; color: var(--brand); border: 1px solid var(--line); }
+.bar { display: flex; justify-content: space-between; align-items: flex-end; padding: 16px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+.actions { display: flex; gap: 8px; }
+.progress { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+#pbar { height: 100%; width: 0; background: var(--brand); transition: width .4s; }
+.checks { list-style: none; padding: 0; margin: 0; }
+.checks li { display: grid; grid-template-columns: 90px 320px 1fr; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.tag { font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 10px; text-align: center; }
+.tag.ok { background: var(--ok); color: var(--ok-ink); }
+.tag.no { background: var(--review); color: var(--review-ink); }
+.pill { background: var(--review); color: var(--review-ink); border-radius: 10px; padding: 1px 9px; font-size: 13px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.rc { background: var(--card); border: 1px solid var(--line); border-left: 4px solid #e07b39; border-radius: 8px; padding: 12px; }
+.rc.done { border-left-color: #5a9e47; opacity: .75; }
+.rc img { max-width: 100%; border: 1px solid var(--line); border-radius: 4px; cursor: zoom-in; background: #fff; }
+.rc .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.rc .row input { margin: 0; }
+.rc .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.tablebar { display: flex; gap: 12px; align-items: center; }
+.tablebar h2 { margin: 0; flex: 1; }
+.tablebar select { width: 180px; margin: 0; }
+.tablebar input { width: 320px; margin: 0; }
+.scroll { overflow: auto; max-height: 70vh; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { position: sticky; top: 0; background: #eef1f6; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.rev { background: var(--review); }
+td.fix { background: var(--fixed); }
+td.conf { background: var(--ok); }
+tr:hover td { outline: 1px solid #d0d6e2; cursor: pointer; }
+dialog { width: min(1100px, 95vw); height: 92vh; padding: 0; border: 0; border-radius: 10px; }
+.pv-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.pv-body { overflow: auto; height: calc(92vh - 56px); background: #888; }
+#pv-wrap { position: relative; display: inline-block; }
+#pv-img { display: block; }
+#pv-box { position: absolute; border: 3px solid #e0402f; box-shadow: 0 0 0 4000px rgba(0,0,0,.25); pointer-events: none; }

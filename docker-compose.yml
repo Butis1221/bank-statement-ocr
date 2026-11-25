@@ -1,0 +1,19 @@
+services:
+  ocr-service:
+    build:
+      context: ./apps/ocr-service
+      args:
+        WITH_PADDLE: "0"        # "1" to add PaddleOCR PP-OCRv6 (larger image, downloads models on first run)
+    ports:
+      - "8000:8000"
+    environment:
+      OCR_ENGINE: auto          # auto | paddle | rapid
+      JOB_TTL_HOURS: "24"       # statements are personal financial data: auto-delete
+      OCR_WORKERS: "3"
+      MAX_UPLOAD_MB: "50"
+    volumes:
+      - ocr-data:/data
+    restart: unless-stopped
+
+volumes:
+  ocr-data:
