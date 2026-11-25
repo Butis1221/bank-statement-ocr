@@ -1,0 +1,41 @@
+name: Deploy to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/ocr-service/**', 'deploy/hf-space/**', '.github/workflows/deploy-hf-space.yml']
+  workflow_dispatch:
+
+env:
+  # repository variable: <hf-username>/<space-name>
+  HF_SPACE: ${{ vars.HF_SPACE }}
+  HAS_TOKEN: ${{ secrets.HF_TOKEN != '' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check configuration
+        if: env.HAS_TOKEN != 'true' || env.HF_SPACE == ''
+        run: echo "::notice::Skipped. Add repository secret HF_TOKEN (Hugging Face write token) and variable HF_SPACE (user/space) to deploy."
+
+      - name: Push apps/ocr-service to the Space
+        if: env.HAS_TOKEN == 'true' && env.HF_SPACE != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/space
+          cp -r apps/ocr-service/. /tmp/space/
+          cp deploy/hf-space/README.md /tmp/space/README.md
+          rm -rf /tmp/space/tests /tmp/space/data
+          cd /tmp/space
+          git init -q -b main
+          git config user.email "actions@github.com"
+          git config user.name "github-actions"
+          git add -A
+          git commit -q -m "Deploy ${GITHUB_SHA::7} from GitHub"
+          git push --force "https://hf:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" main
+          echo "Deployed to https://huggingface.co/spaces/${HF_SPACE}"

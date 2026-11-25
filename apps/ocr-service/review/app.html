@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sao kê PDF → Excel</title>
+<link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">Sao kê PDF → Excel</div>
+  <nav class="tabs">
+    <button data-tab="convert" class="tab active">Chuyển đổi</button>
+    <button data-tab="templates" class="tab">Template</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ======================= CONVERT ======================= -->
+  <section id="tab-convert">
+    <form id="upload" class="card upload">
+      <div class="grid3">
+        <label>Template output
+          <select name="template_id" id="tplSelect"></select>
+        </label>
+        <label>Tệp PDF sao kê (văn bản hoặc scan)
+          <input type="file" name="file" accept="application/pdf" required>
+        </label>
+        <label>Mật khẩu PDF (nếu có)
+          <input type="password" name="password" autocomplete="off">
+        </label>
+      </div>
+      <div class="row">
+        <button type="submit">Chuyển đổi</button>
+        <span id="upmsg" class="muted"></span>
+      </div>
+    </form>
+
+    <div id="recent" class="muted small"></div>
+
+    <section id="job" hidden>
+      <div class="card">
+        <div class="jobhead">
+          <div>
+            <h2 id="jobTitle"></h2>
+            <div id="jobMeta" class="muted small"></div>
+          </div>
+          <div class="actions">
+            <a id="dl" class="btn" href="#" hidden>Tải file output</a>
+            <button id="del" class="ghost">Xoá dữ liệu</button>
+          </div>
+        </div>
+        <div id="progress"><div class="progress"><div id="pbar"></div></div><p id="pmsg" class="muted"></p></div>
+        <ul id="checks" class="chips"></ul>
+      </div>
+
+      <section id="review" hidden>
+        <h2>Cần kiểm tra <span id="rcount" class="pill"></span></h2>
+        <p class="muted small">Ô màu cam chưa được xác minh tự động. Giá trị đang điền (nếu có) chỉ là <b>đề xuất</b> — so với ảnh gốc rồi bấm Xác nhận, hoặc sửa lại.</p>
+        <div id="cards" class="cards"></div>
+      </section>
+
+      <section class="card" id="previewCard" hidden>
+        <div class="tablebar">
+          <h2>Output <span id="pvTpl" class="muted small"></span></h2>
+          <button id="copyAll" class="ghost">Copy cả bảng</button>
+        </div>
+        <p class="muted small">Bấm “Copy” ở đầu cột để chép cả cột rồi dán vào Excel.</p>
+        <div class="scroll"><table id="pv"><thead></thead><tbody></tbody></table></div>
+      </section>
+    </section>
+  </section>
+
+  <!-- ======================= TEMPLATES ======================= -->
+  <section id="tab-templates" hidden>
+    <div class="card">
+      <h2>Template đã lưu</h2>
+      <p class="muted small">Template = file Excel output mẫu + cột nào lấy dữ liệu gì. Lần sau chọn template rồi tải PDF mới là ra đúng định dạng đó.
+        <span id="storageInfo"></span></p>
+      <table class="list"><thead><tr><th>Tên</th><th>Định dạng</th><th>Cột được điền</th><th></th></tr></thead>
+        <tbody id="tplList"></tbody></table>
+    </div>
+
+    <div class="card">
+      <h2 id="editTitle">Tạo template mới</h2>
+      <form id="tplForm">
+        <div class="grid3">
+          <label id="tplFileLabel">File output mẫu (.xls / .xlsx)
+            <input type="file" id="tplFile" accept=".xls,.xlsx">
+          </label>
+          <label>Tên template
+            <input id="tplName" placeholder="VD: NKV - CTNH BIDV">
+          </label>
+          <div class="row end"><button type="button" id="tplCancel" class="ghost" hidden>Huỷ sửa</button></div>
+        </div>
+        <div id="tplInfo" class="muted small"></div>
+        <div class="scroll short"><table id="mapTable" hidden><thead><tr>
+          <th>Cột</th><th>Tiêu đề</th><th>Dữ liệu mẫu</th><th>Điền bằng</th></tr></thead><tbody></tbody></table></div>
+        <div class="row"><button type="submit" id="tplSave" disabled>Lưu template</button><span id="tplMsg" class="muted"></span></div>
+      </form>
+    </div>
+  </section>
+</main>
+
+<dialog id="pageview">
+  <div class="pv-head"><b id="pv-title"></b><button class="ghost" onclick="pageview.close()">Đóng</button></div>
+  <div class="pv-body"><div id="pv-wrap"><img id="pv-img" alt="Trang gốc"><div id="pv-box"></div></div></div>
+</dialog>
+
+<script src="static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,326 @@
+// Relative URLs everywhere: the app may be served under a path prefix (e.g. a Hugging Face Space).
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (v) => (v === null || v === undefined || v === '') ? '' : Number(v).toLocaleString('en-US');
+const fdate = (d) => d ? d.split('-').reverse().join('/') : '';
+const MONEY = new Set(['debit', 'credit', 'balance', 'amount', 'signed_amount']);
+const CELL_VI = { booking_date: 'Ngày GD', value_date: 'Ngày HL', time: 'Giờ GD', txn_id: 'Số GD',
+  description: 'Diễn giải', debit: 'Số tiền rút', credit: 'Số tiền gửi', balance: 'Số dư' };
+const PREVIEW_SCALE = 0.5;
+let SOURCES = {};
+// storage can be blocked inside an iframe (e.g. a Hugging Face Space): never let it break the app
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+let jobId = null, result = null, preview = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const ct = r.headers.get('content-type') || '';
+  const body = ct.includes('json') ? await r.json() : null;
+  if (!r.ok) throw new Error((body && body.detail) || `Lỗi ${r.status}`);
+  return body;
+}
+
+// ------------------------------------------------------------------ tabs
+document.querySelectorAll('.tab').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  $('tab-convert').hidden = name !== 'convert';
+  $('tab-templates').hidden = name !== 'templates';
+  if (name === 'templates') loadTemplates();
+}
+
+// ------------------------------------------------------------------ templates
+let editing = null;      // template id being edited, or null for a new one
+let inspected = null;    // result of /inspect for a new template
+
+function mappingText(m) {
+  return Object.entries(m || {}).sort().map(([l, s]) => `${l} ← ${SOURCES[s] || s}`).join(' · ');
+}
+
+async function loadTemplates(selectId) {
+  const data = await api('api/templates');
+  const list = data.templates;
+  $('storageInfo').textContent = data.error ? `⚠ ${data.error}` :
+    (data.storage === 'postgres' ? 'Đang lưu trong database (không mất khi khởi động lại).' :
+      'Đang lưu tạm trên máy chủ (chưa cấu hình DATABASE_URL — có thể mất khi khởi động lại).');
+  const sel = $('tplSelect');
+  const keep = selectId || sel.value || LS.get('tpl', 'default');
+  sel.innerHTML = list.map((t) => `<option value="${t.id}">${esc(t.name)} (.${t.format})</option>`).join('');
+  sel.value = list.some((t) => t.id === keep) ? keep : 'default';
+  $('tplList').innerHTML = list.map((t) => `<tr>
+    <td><b>${esc(t.name)}</b>${t.builtin ? ' <span class="muted small">(có sẵn)</span>' : ''}</td>
+    <td>.${t.format}</td><td class="small">${esc(mappingText(t.mapping))}</td>
+    <td class="r">${t.builtin ? '' : `<button class="ghost sm" onclick="editTemplate('${t.id}')">Sửa</button>
+      <button class="ghost sm" onclick="deleteTemplate('${t.id}', '${esc(t.name).replace(/'/g, '')}')">Xoá</button>`}</td></tr>`).join('');
+}
+
+function sourceSelect(letter, current, constVal) {
+  const opts = ['<option value="">— bỏ trống —</option>'].concat(Object.entries(SOURCES).map(([k, v]) =>
+    `<option value="${k}" ${k === current ? 'selected' : ''}>${esc(v)}</option>`)).join('');
+  return `<select data-letter="${letter}" onchange="this.nextElementSibling.hidden = this.value !== 'const'">${opts}</select>
+    <input class="const" data-const="${letter}" placeholder="giá trị cố định" value="${esc(constVal || '')}" ${current === 'const' ? '' : 'hidden'}>`;
+}
+
+function renderMapTable(columns, mapping, constants) {
+  $('mapTable').hidden = false;
+  $('mapTable').querySelector('tbody').innerHTML = columns.map((c) => `<tr class="${mapping[c.letter] ? 'mapped' : ''}">
+    <td><b>${c.letter}</b></td><td>${esc(c.header)}</td>
+    <td class="small muted">${esc((c.samples || []).map(String).join(' | ').slice(0, 90))}</td>
+    <td>${sourceSelect(c.letter, mapping[c.letter], (constants || {})[c.letter])}</td></tr>`).join('');
+  $('tplSave').disabled = false;
+}
+
+function readMapping() {
+  const mapping = {}, constants = {};
+  document.querySelectorAll('#mapTable select[data-letter]').forEach((s) => {
+    if (s.value) mapping[s.dataset.letter] = s.value;
+    if (s.value === 'const') constants[s.dataset.letter] = document.querySelector(`input[data-const="${s.dataset.letter}"]`).value;
+  });
+  return { mapping, constants };
+}
+
+$('tplFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $('tplMsg').textContent = 'Đang đọc file mẫu…';
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    inspected = await api('api/templates/inspect', { method: 'POST', body: fd });
+  } catch (err) { $('tplMsg').textContent = err.message; return; }
+  if (!$('tplName').value) $('tplName').value = f.name.replace(/\.[^.]+$/, '');
+  $('tplInfo').textContent = `Sheet “${inspected.sheet}” · dòng tiêu đề ${inspected.header_row} · dữ liệu bắt đầu dòng ${inspected.data_start_row} · ${inspected.n_cols} cột. ` +
+    'Đã gợi ý sẵn cột Ngày / Diễn giải / Số tiền — kiểm tra lại rồi lưu. Dữ liệu mẫu trong file KHÔNG được lưu.';
+  renderMapTable(inspected.columns, inspected.suggested_mapping, {});
+  $('tplMsg').textContent = '';
+};
+
+window.editTemplate = async (id) => {
+  const t = await api(`api/templates/${id}`);
+  editing = id; inspected = null;
+  $('editTitle').textContent = `Sửa template: ${t.name}`;
+  $('tplName').value = t.name;
+  $('tplFileLabel').hidden = true; $('tplCancel').hidden = false;
+  $('tplInfo').textContent = `Sheet “${t.sheet}” · dữ liệu bắt đầu dòng ${t.data_start_row} · .${t.format}`;
+  renderMapTable(t.columns, t.mapping, t.constants);
+  $('tplForm').scrollIntoView({ behavior: 'smooth' });
+};
+
+window.deleteTemplate = async (id, name) => {
+  if (!confirm(`Xoá template “${name}”?`)) return;
+  await api(`api/templates/${id}`, { method: 'DELETE' });
+  loadTemplates();
+};
+
+function resetTemplateForm() {
+  editing = null; inspected = null;
+  $('editTitle').textContent = 'Tạo template mới';
+  $('tplForm').reset(); $('tplFileLabel').hidden = false; $('tplCancel').hidden = true;
+  $('mapTable').hidden = true; $('tplSave').disabled = true; $('tplInfo').textContent = '';
+}
+$('tplCancel').onclick = resetTemplateForm;
+
+$('tplForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const { mapping, constants } = readMapping();
+  if (!Object.keys(mapping).length) { $('tplMsg').textContent = 'Chọn ít nhất một cột.'; return; }
+  try {
+    let id = editing;
+    if (editing) {
+      await api(`api/templates/${editing}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: $('tplName').value, mapping, constants }) });
+    } else {
+      const fd = new FormData();
+      fd.append('file', $('tplFile').files[0]); fd.append('name', $('tplName').value);
+      fd.append('mapping', JSON.stringify(mapping)); fd.append('constants', JSON.stringify(constants));
+      id = (await api('api/templates', { method: 'POST', body: fd })).id;
+    }
+    $('tplMsg').textContent = 'Đã lưu ✓';
+    resetTemplateForm();
+    await loadTemplates(id);
+    LS.set('tpl', id);
+  } catch (err) { $('tplMsg').textContent = err.message; }
+};
+
+// ------------------------------------------------------------------ convert
+$('tplSelect').onchange = (e) => LS.set('tpl', e.target.value);
+
+$('upload').onsubmit = async (e) => {
+  e.preventDefault();
+  $('upmsg').textContent = 'Đang tải lên…';
+  try {
+    const j = await api('api/jobs', { method: 'POST', body: new FormData(e.target) });
+    const f = e.target.file.files[0];
+    remember(j.id, f.name);
+    $('upmsg').textContent = '';
+    e.target.reset(); $('tplSelect').value = LS.get('tpl', 'default');
+    openJob(j.id);
+  } catch (err) { $('upmsg').textContent = err.message; }
+};
+
+function remember(id, name) {
+  const list = JSON.parse(LS.get('jobs', '[]')).filter((x) => x.id !== id);
+  list.unshift({ id, name, t: Date.now() });
+  LS.set('jobs', JSON.stringify(list.slice(0, 8)));
+  renderRecent();
+}
+function renderRecent() {
+  const list = JSON.parse(LS.get('jobs', '[]'));
+  $('recent').innerHTML = list.length ? 'Gần đây: ' + list.map((x) =>
+    `<a href="#${x.id}" onclick="openJob('${x.id}');return false">${esc(x.name)}</a>`).join(' · ') : '';
+}
+
+window.openJob = (id) => {
+  jobId = id; result = null; preview = null;
+  location.hash = id;
+  $('job').hidden = false; $('progress').hidden = false; $('dl').hidden = true;
+  $('review').hidden = true; $('previewCard').hidden = true; $('checks').innerHTML = '';
+  poll();
+};
+
+async function poll() {
+  const id = jobId;
+  let st;
+  try { st = await api(`api/jobs/${id}`); } catch (err) {
+    $('jobTitle').textContent = 'Không tìm thấy kết quả (đã hết hạn hoặc bị xoá)'; $('progress').hidden = true; return;
+  }
+  if (id !== jobId) return;
+  $('jobTitle').textContent = st.filename || 'Sao kê';
+  $('jobMeta').textContent = `Template: ${st.template || ''}`;
+  $('pbar').style.width = `${Math.round((st.progress || 0) * 100)}%`;
+  $('pmsg').textContent = st.state === 'error' ? `Lỗi: ${st.error}` : (st.message || 'Đang chờ…');
+  if (st.state === 'done') { $('progress').hidden = true; return loadJob(); }
+  if (st.state !== 'error') setTimeout(poll, 1500);
+}
+
+async function loadJob() {
+  [result, preview] = await Promise.all([api(`api/jobs/${jobId}/result`), api(`api/jobs/${jobId}/preview`)]);
+  const r = result;
+  $('jobMeta').textContent = [`Template: ${preview.template}`, r.bank, r.account_no && `TK ${r.account_no}`,
+    r.period_from && `${fdate(r.period_from)} – ${fdate(r.period_to)}`, `${r.transactions.length} giao dịch`,
+    `${r.pages} trang`, { scan: 'PDF scan', text: 'PDF văn bản', mixed: 'PDF hỗn hợp' }[r.source_type],
+    `${r.timings.total}s`].filter(Boolean).join(' · ');
+  $('dl').href = `api/jobs/${jobId}/output`; $('dl').hidden = false;
+  $('dl').textContent = `Tải file output (.${preview.format})`;
+  renderChecks(); renderCards(); renderPreview();
+}
+
+function renderChecks() {
+  $('checks').innerHTML = result.reconciliation.checks.map((c) =>
+    `<li class="${c.ok ? 'ok' : 'no'}" title="${esc(c.detail)}">${c.ok ? '✓' : '✗'} ${esc(c.name.replace(/\s*\(Rule \d\)/, ''))}
+      <span class="small">${esc(c.detail)}</span></li>`).join('');
+}
+
+function cellValue(t, cell) {
+  if (cell === 'time') return t.booking_time || '';
+  if (cell === 'booking_date' || cell === 'value_date') return fdate(t[cell]);
+  if (MONEY.has(cell)) return fmt(t[cell]);
+  return t[cell] ?? '';
+}
+
+function renderCards() {
+  const items = [];
+  for (const t of result.transactions) for (const cell of t.review_cells) items.push([t, cell]);
+  $('review').hidden = items.length === 0;
+  $('rcount').textContent = items.length;
+  $('cards').innerHTML = items.map(([t, cell]) => {
+    const raw = t.ocr_raw[`${cell}_text`] ?? t.ocr_raw[cell];
+    const sug = t.suggestions[cell];
+    return `<div class="rc">
+      <div><b>Dòng ${t.stt}</b> · ${CELL_VI[cell] || cell} · trang ${t.page}
+        <span class="muted small">· đọc lần 1: ${raw === null || raw === undefined ? '(không đọc được)' : esc(raw)}</span></div>
+      <img src="api/jobs/${jobId}/crops/${t.stt}_${cell}.png" alt="Ảnh gốc" onclick="showCell(${t.stt}, '${cell}')"
+        onerror="this.replaceWith(Object.assign(document.createElement('a'),{href:'#',className:'small',textContent:'Xem trên trang gốc',onclick:()=>{showCell(${t.stt},'${cell}');return false}}))">
+      <div class="row">
+        <input value="${esc(cellValue(t, cell))}" data-stt="${t.stt}" data-cell="${cell}">
+        <button onclick="confirmCell(${t.stt}, '${cell}')">Xác nhận</button>
+      </div>
+      ${sug !== undefined && sug !== null ? `<div class="note">Giá trị đang điền là đề xuất: ${fmt(sug)}</div>` : ''}
+      <div class="note">${esc(t.notes.join(' '))}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderPreview() {
+  $('previewCard').hidden = false;
+  $('pvTpl').textContent = `— ${preview.template}, bắt đầu từ dòng ${preview.start_row}`;
+  const cols = preview.columns;
+  $('pv').querySelector('thead').innerHTML = '<tr><th>STT</th>' + cols.map((c, i) =>
+    `<th class="${MONEY.has(c.source) ? 'r' : ''}"><div>${c.letter} · ${esc(c.header || c.source_label)}</div>
+      <div class="muted small">${esc(c.source_label || '')}</div>
+      <button class="ghost sm" onclick="copyColumn(${i}, this)">Copy</button></th>`).join('') + '</tr>';
+  $('pv').querySelector('tbody').innerHTML = preview.rows.map((r) => `<tr onclick="showCell(${r.stt}, 'balance')">
+    <td>${r.stt}</td>` + r.cells.map((c, i) => {
+      const money = MONEY.has(cols[i].source);
+      return `<td class="${money ? 'r' : ''} ${c.review ? 'rev' : ''} ${cols[i].source === 'description' ? 'desc' : ''}">${money ? fmt(c.v) : esc(c.v ?? '')}</td>`;
+    }).join('') + '</tr>').join('');
+}
+
+function colText(i) {
+  return preview.rows.map((r) => {
+    const v = r.cells[i].v;
+    return v === null || v === undefined ? '' : String(v).replace(/[\t\r\n]+/g, ' ');
+  });
+}
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  if (btn) { const o = btn.textContent; btn.textContent = 'Đã copy ✓'; setTimeout(() => btn.textContent = o, 1200); }
+}
+window.copyColumn = (i, btn) => { event.stopPropagation(); copyText(colText(i).join('\n'), btn); };
+$('copyAll').onclick = (e) => {
+  const cols = preview.columns.map((_, i) => colText(i));
+  const lines = preview.rows.map((_, r) => cols.map((c) => c[r]).join('\t'));
+  copyText(lines.join('\n'), e.target);
+};
+
+window.showCell = (stt, cell) => {
+  const t = result.transactions[stt - 1];
+  const b = t.cells[cell] || t.cells.balance || t.cells.description;
+  if (!b) return;
+  $('pv-title').textContent = `Dòng ${stt} · ${CELL_VI[cell] || cell} · trang ${b.page}`;
+  const img = $('pv-img');
+  img.onload = () => {
+    const box = $('pv-box'); const pad = 6;
+    Object.assign(box.style, {
+      left: `${b.x0 * PREVIEW_SCALE - pad}px`, top: `${b.y0 * PREVIEW_SCALE - pad}px`,
+      width: `${(b.x1 - b.x0) * PREVIEW_SCALE + 2 * pad}px`, height: `${(b.y1 - b.y0) * PREVIEW_SCALE + 2 * pad}px`,
+    });
+    box.scrollIntoView({ block: 'center', inline: 'center' });
+  };
+  img.src = `api/jobs/${jobId}/pages/${b.page}`;
+  $('pageview').showModal();
+};
+
+window.confirmCell = async (stt, cell) => {
+  const input = document.querySelector(`input[data-stt="${stt}"][data-cell="${cell}"]`);
+  let value = input.value.trim();
+  if (MONEY.has(cell)) value = value.replace(/[^\d]/g, '');
+  if ((cell === 'booking_date' || cell === 'value_date') && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+    alert('Ngày theo dạng dd/mm/yyyy'); return;
+  }
+  await api(`api/jobs/${jobId}/corrections`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ corrections: [{ stt, cell, value }] }) });
+  await loadJob();
+};
+
+$('del').onclick = async () => {
+  if (!confirm('Xoá kết quả và ảnh trang khỏi máy chủ?')) return;
+  await api(`api/jobs/${jobId}`, { method: 'DELETE' });
+  const list = JSON.parse(LS.get('jobs', '[]')).filter((x) => x.id !== jobId);
+  LS.set('jobs', JSON.stringify(list));
+  $('job').hidden = true; location.hash = ''; renderRecent();
+};
+
+// ------------------------------------------------------------------ init
+(async () => {
+  SOURCES = await api('api/templates/sources');
+  await loadTemplates();
+  renderRecent();
+  const h = location.hash.slice(1);
+  if (/^[0-9a-f]{32}$/.test(h)) openJob(h);
+})();

@@ -8,6 +8,9 @@ opencv-python-headless>=4.10
 numpy>=1.26
 pillow>=10.4
 openpyxl>=3.1
+xlrd>=2.0      # read .xls templates
+xlwt>=1.3      # write .xls output (Excel 97-2003, for accounting imports)
+psycopg[binary]>=3.1   # templates in Postgres / Supabase
 # PP-OCR models in ONNX, bundled in the wheel (offline fallback engine; needs Python < 3.13)
 rapidocr_onnxruntime==1.4.4
 onnxruntime>=1.18

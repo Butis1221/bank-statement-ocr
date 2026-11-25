@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root {
   --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #677085; --line: #e3e6ec;
   --brand: #1f4e78; --review: #f8cbad; --review-ink: #8a3b0f; --fixed: #fff2cc; --ok: #e2efda; --ok-ink: #2d6a1f;
@@ -51,3 +52,32 @@ dialog { width: min(1100px, 95vw); height: 92vh; padding: 0; border: 0; border-r
 #pv-wrap { position: relative; display: inline-block; }
 #pv-img { display: block; }
 #pv-box { position: absolute; border: 3px solid #e0402f; box-shadow: 0 0 0 4000px rgba(0,0,0,.25); pointer-events: none; }
+
+/* ---- app shell (v0.2) ---- */
+.bar { align-items: center; }
+.brand { font-weight: 700; font-size: 17px; color: var(--brand); }
+.tabs { display: flex; gap: 4px; }
+.tab { background: transparent; color: var(--ink); border: 1px solid transparent; }
+.tab.active { background: #eef1f6; border-color: var(--line); color: var(--brand); font-weight: 600; }
+.grid3 { display: grid; grid-template-columns: 1.2fr 1.2fr 0.8fr; gap: 14px; align-items: end; }
+.row { display: flex; gap: 10px; align-items: center; }
+.row.end { justify-content: flex-end; padding-bottom: 12px; }
+.upload label { margin-bottom: 8px; }
+.jobhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.jobhead h2 { margin: 0 0 4px; }
+.chips { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chips li { padding: 4px 10px; border-radius: 14px; font-size: 13px; font-weight: 600; }
+.chips li .small { font-weight: 400; margin-left: 4px; }
+.chips li.ok { background: var(--ok); color: var(--ok-ink); }
+.chips li.no { background: var(--review); color: var(--review-ink); }
+#recent { margin: -6px 0 14px; }
+#recent a { color: var(--brand); }
+table.list td, table.list th { padding: 8px; }
+button.sm, .btn.sm { padding: 3px 9px; font-size: 12px; }
+.scroll.short { max-height: 55vh; }
+#mapTable select { width: 230px; margin: 0; }
+#mapTable input.const { width: 160px; margin: 4px 0 0; }
+#mapTable tr.mapped td { background: #f3f7ee; }
+#pv th { vertical-align: top; }
+#pv th button { margin-top: 4px; }
+#pv td.desc { min-width: 420px; }

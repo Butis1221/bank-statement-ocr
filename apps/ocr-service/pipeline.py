@@ -123,6 +123,9 @@ class Pipeline:
         if getattr(adapter, 'strategy', 'anchors') == 'ruled':
             # text-layer PDF with a ruled grid: read the cells directly (no OCR, no guessing)
             if 'scan' in page_kind.values():
+                if adapter.name == 'generic':
+                    raise ValueError('Chưa nhận diện được ngân hàng của bản scan này. Hiện đọc được bản scan Sacombank, '
+                                     'và PDF có lớp chữ (bảng có kẻ) của mọi ngân hàng. Gửi file mẫu để bổ sung.')
                 raise ValueError(f'Sao kê {adapter.display_name} dạng scan chưa được hỗ trợ (mới hỗ trợ PDF có lớp văn bản).')
             self.progress('parse', 0.0, 'Đọc bảng')
             t0 = time.time()

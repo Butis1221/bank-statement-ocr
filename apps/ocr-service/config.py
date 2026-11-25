@@ -25,6 +25,10 @@ class Settings:
     # uploaded statements contain personal financial data: delete jobs after this many hours
     job_ttl_hours: float = field(default_factory=lambda: float(_env('JOB_TTL_HOURS', '24')))
     max_upload_mb: int = field(default_factory=lambda: int(_env('MAX_UPLOAD_MB', '50')))
+    # templates: Postgres URL (Supabase "Session pooler" connection string); empty -> local SQLite
+    database_url: str = field(default_factory=lambda: _env('DATABASE_URL', ''))
+    # optional HTTP Basic password for the whole app (user "admin"); empty -> no password
+    app_password: str = field(default_factory=lambda: _env('APP_PASSWORD', ''))
 
 
 settings = Settings()

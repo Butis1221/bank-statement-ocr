@@ -4,8 +4,13 @@ Chuyển sao kê ngân hàng (PDF văn bản hoặc PDF scan) sang Excel, **tự
 những ô không xác minh được để người dùng đối chiếu với ảnh gốc. Không dùng API AI trả phí:
 toàn bộ OCR và kiểm tra chạy trên máy chủ của bạn.
 
-Phạm vi hiện tại: **Phase 1–4** của plan (lõi Python: OCR, khôi phục bảng, Financial Validation,
-Excel + giao diện review). Phase 5 (NestJS, queue, user/billing) chưa làm.
+**Template output**: tải lên một file Excel output mẫu (.xls/.xlsx, ví dụ file import phần mềm kế toán),
+chọn cột nào lấy *Ngày* (ưu tiên ngày hiệu lực) / *Diễn giải* / *Số tiền*… Lần sau chọn template đó và tải PDF
+mới lên là ra đúng định dạng ấy — cùng đuôi file, cùng dòng tiêu đề, cùng vị trí cột. Output có 2 sheet:
+sheet dữ liệu theo template và sheet **Cần kiểm tra** (ô chưa xác minh + ảnh cắt từ bản gốc).
+
+Phạm vi: Phase 1–4 của plan + backend một service FastAPI (template lưu trong Postgres/Supabase).
+NestJS, queue, user/billing chưa làm.
 
 ```
 Upload PDF
@@ -45,6 +50,16 @@ pdf-to-excel/
 
 ## Chạy
 
+### Bản dùng thử: Hugging Face Spaces + Supabase (miễn phí)
+1. **Supabase**: tạo project → *Connect* → copy chuỗi **Session pooler** (`postgresql://postgres.xxx:[MẬT KHẨU]@aws-…pooler.supabase.com:5432/postgres`).
+2. **Hugging Face**: tạo Space *Docker / Blank / Private* → *Settings → Variables and secrets* → secret `DATABASE_URL` = chuỗi trên.
+3. **Hugging Face → Settings → Access Tokens**: tạo token quyền *Write*.
+4. **GitHub repo → Settings → Secrets and variables → Actions**: secret `HF_TOKEN` = token trên; variable `HF_SPACE` = `<user-hf>/<tên-space>`.
+5. Push lên `main` (hoặc *Actions → Deploy to Hugging Face Space → Run workflow*): Action đẩy `apps/ocr-service` sang Space, Space tự build.
+
+Space free: 2 vCPU / 16 GB RAM, ngủ sau 48 giờ không dùng (mở lại tự chạy, mất ~1 phút). Ổ đĩa của Space bị xoá
+khi khởi động lại → tệp sao kê đã xử lý mất (đúng ý: tự xoá), template vẫn còn vì nằm trong Supabase.
+
 ### Docker
 ```bash
 docker compose up --build            # http://localhost:8000
@@ -71,12 +86,17 @@ CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần ngư
 | POST | `/api/jobs/{id}/corrections` | `{"corrections":[{"stt":13,"cell":"balance","value":"237841770"}]}` |
 | GET | `/api/jobs/{id}/crops/{stt}_{cell}.png`, `/api/jobs/{id}/pages/{n}` | ảnh cắt / ảnh trang |
 | DELETE | `/api/jobs/{id}` | xoá dữ liệu |
-| GET | `/jobs/{id}` | giao diện review |
+| GET/POST | `/api/templates` | danh sách / tạo template (form-data `file`, `name`, `mapping` JSON) |
+| POST | `/api/templates/inspect` | đọc file mẫu: sheet, dòng tiêu đề, cột, gợi ý mapping |
+| PUT/DELETE | `/api/templates/{id}` | sửa tên/mapping, xoá |
+| GET | `/api/jobs/{id}/output`, `/api/jobs/{id}/preview` | file output theo template / dữ liệu xem trên web |
+| GET | `/` | giao diện web (Chuyển đổi · Template) |
 
 ### Cấu hình (biến môi trường)
 `OCR_ENGINE` (`auto`|`paddle`|`rapid`), `PADDLE_DET_MODEL`/`PADDLE_REC_MODEL` (mặc định PP-OCRv6 medium),
 `TESSERACT_LANG` (`eng`; `vie+eng` cho sao kê có dấu), `RENDER_DPI` (300), `FUSE_DESCRIPTIONS` (1),
-`OCR_WORKERS` (3), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá tài liệu), `MAX_UPLOAD_MB` (50).
+`OCR_WORKERS` (3), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá tài liệu), `MAX_UPLOAD_MB` (50),
+`DATABASE_URL` (Postgres cho template; trống = SQLite), `APP_PASSWORD` (mật khẩu trang, user `admin`; trống = không đặt).
 
 ## Nguyên tắc kiểm tra (validators/)
 
@@ -100,6 +120,7 @@ xem tiêu chí ký tự bên dưới.
 |---|---|---|
 | Sacombank | scan (OCR) và PDF văn bản | `anchors`: dò dòng theo ngày / Số GD / giờ, cột theo nội dung (trang không có đường kẻ ngang) |
 | BIDV | PDF văn bản | `ruled`: bảng có đường kẻ, đọc từng ô trực tiếp (`parsers/ruled_table.py`) |
+| Ngân hàng khác | PDF văn bản có bảng kẻ | `generic`: tự nhận cột theo tên tiêu đề (Ngày GD / Ngày HL / Nợ / Có / Số dư / Diễn giải, Việt hoặc Anh) |
 
 ## Thêm ngân hàng mới
 Tạo `parsers/banks/<bank>.py` kế thừa `BankAdapter`, đăng ký trong `parsers/banks/__init__.py`:
