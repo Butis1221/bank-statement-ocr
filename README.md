@@ -71,7 +71,8 @@ docker compose up -d --build         # http://localhost:8000
 docker compose up -d --scale ocr-worker=3   # thêm worker khi nhiều người dùng cùng lúc
 ```
 Một container duy nhất (API + worker, Postgres ngoài): `docker build -f deploy/single/Dockerfile -t saoke .`
-Render free + Neon free (không cần thẻ, chỉ PDF có lớp chữ): Blueprint `render.yaml`, xem [DEPLOY_LOCAL.md](DEPLOY_LOCAL.md) mục 10b.
+Render free + Neon free (không cần thẻ): Blueprint `render.yaml`, xem [DEPLOY_LOCAL.md](DEPLOY_LOCAL.md) mục 10b. Bản scan được
+OCR trên một máy mạnh hơn bằng `scripts/remote_worker.sh` (mục 10c).
 Không Docker: `./scripts/run_local.sh` (cần Go 1.24+, Python 3.10–3.12, Tesseract, Postgres).
 
 Chỉ chạy pipeline từ dòng lệnh, không cần API:

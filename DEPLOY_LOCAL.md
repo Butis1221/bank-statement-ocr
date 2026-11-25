@@ -287,6 +287,49 @@ Lưu ý gói free:
 - Neon free: 100 CU-giờ/tháng/project; compute tự ngủ sau 5 phút không có truy vấn, nên chỉ tốn khi Render đang thức.
 - Biểu đồ RAM/CPU của Render chỉ có ở gói trả phí; bộ nhớ đỉnh mỗi tệp được ghi trong `summary.worker.peak_rss_mb` của job.
 
+### 10c. Đọc bản scan khi chạy trên Render free: worker OCR trên máy riêng
+
+Render free không đủ sức OCR (xem bảng ở 10b). Bản scan được chuyển cho **worker OCR chạy trên một máy mạnh hơn**
+(ví dụ máy của chủ dự án); phần web, đăng nhập và lịch sử vẫn ở Render.
+
+```
+Người dùng ─▶ Render (Go API + worker không OCR) ──┬─▶ Neon: hàng đợi job, lịch sử
+                 ▲      │ tệp có lớp chữ: xử lý luôn │
+                 │      │ bản scan: trả lại hàng đợi (needs = scan)
+                 │      └─▶ gọi dậy qua đường hầm ─▶ Máy OCR (remote_worker.py)
+                 │                                      ├─ nhận job từ Neon
+                 └──────── tải PDF về, gửi kết quả lên ─┘  └─ OCR, kiểm tra số dư, xoá tệp tạm
+```
+
+- **Không tốn quota khi rảnh:** worker không hỏi database liên tục. Rảnh thì đóng kết nối (Neon free ngủ được) và chờ
+  Render gọi dậy qua một Cloudflare quick tunnel; kiểm tra phòng hờ 30 phút một lần.
+- **Ưu tiên máy nhanh:** khi máy OCR đang bật, worker trên Render nhường nó 4 giây (`QUEUE_DEFER_SECONDS`) với mọi tệp mới.
+- **Máy OCR tắt:** tệp scan nằm chờ, app báo rõ "máy đó đang tắt"; bật máy là tệp được xử lý tiếp, không cần tải lại
+  (trừ khi Render đã khởi động lại và mất tệp gốc).
+- **Không giữ dữ liệu trên máy OCR:** thư mục tạm của mỗi job bị xoá khi job xong.
+
+Cài trên máy OCR (macOS):
+```bash
+brew install tesseract cloudflared
+./scripts/run_local.sh --check        # tạo .venv và cài thư viện
+```
+🛑 Tạo `.env.worker` (không commit): `DATABASE_URL` (chuỗi Neon), `API_URL=https://<service>.onrender.com`,
+`WORKER_TOKEN` (chuỗi ngẫu nhiên; Render chỉ lưu `WORKER_TOKEN_SHA256` của nó trong `render.yaml`), `DATA_DIR`.
+Chạy: `./scripts/remote_worker.sh` (log ra màn hình; Ctrl+C để dừng). Kiểm tra: `/health` của Render báo
+`"remote_workers":{"registered":1,…}`.
+
+Kết quả đo ngày 25/11/2026 (Mac Apple Silicon 8 nhân, bản scan giả lập 4 trang, 117 giao dịch):
+
+| | Thời gian |
+|---|---|
+| Từ lúc tải lên Render đến khi xong (máy OCR đang bật) | 46 s (OCR 42 s, bộ nhớ đỉnh 1,6 GB) |
+| Máy OCR tắt lúc tải lên, bật lại sau đó | nhận tệp sau 6 s, xong sau 50 s |
+| Ước tính sao kê scan 27 trang | khoảng 4–5 phút |
+
+Thử cấu hình trên máy này: ONNX Runtime dùng hết các nhân cho một trang (≈5 s/trang), nên OCR 2 trang song song
+chỉ nhanh hơn chút; CoreML (Neural Engine/GPU) **chậm hơn** (10–16 s/trang). `scripts/remote_worker.sh` đặt sẵn
+`OCR_WORKERS` = số nhân hiệu năng, `OCR_PAGE_WORKERS=2`.
+
 ## 11. Tham chiếu nhanh
 
 - Kiến trúc, quy tắc kiểm tra số dư, thêm ngân hàng: `README.md`

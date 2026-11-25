@@ -8,6 +8,7 @@ Upload PDF -> Document Analyzer (text layer or scan, per page)
 import json
 import logging
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -18,7 +19,7 @@ import cv2
 
 from config import Settings
 from corrections import _date, apply_corrections  # noqa: F401  (re-exported for cli / tests)
-from engines import get_primary_engine, get_tesseract
+from engines import get_primary_engine, get_tesseract, page_engine
 from models import CellBox, StatementResult, Transaction
 from parsers import pdf_parser
 from parsers.banks import detect_adapter
@@ -82,29 +83,55 @@ class Pipeline:
         engine = None
         page_boxes = {}
         t0 = time.time()
-        for p in info:
+        # pages are OCR'd OCR_PAGE_WORKERS at a time (ONNX Runtime and OpenCV release the GIL); the PDF
+        # renderer is not thread-safe, so rendering is serialised; each thread has its own OCR engine
+        n_threads = max(1, min(self.s.page_workers, sum(1 for p in info if p['kind'] == 'scan') or 1))
+        doc_lock, prog_lock, local, done = threading.Lock(), threading.Lock(), threading.local(), [0]
+        self.progress('ocr', 0.0, f'Trang 0/{n_pages}')
+
+        def ocr_engine():
+            if n_threads == 1:
+                return get_primary_engine(self.s)
+            if not hasattr(local, 'engine'):
+                local.engine = page_engine(self.s)
+            return local.engine
+
+        def one_page(p):
             pno = p['index'] + 1
-            self.progress('ocr', p['index'] / n_pages, f'Trang {pno}/{n_pages}')
             img_path = pages_dir / f'p{pno:02d}.png'
             box_path = ocr_dir / f'p{pno:02d}.json'
             if box_path.exists() and img_path.exists():
-                page_boxes[pno] = json.loads(box_path.read_text())
-                continue
-            img = render_page(doc, p['index'], dpi)
-            if p['kind'] == 'text':
-                boxes = pdf_parser.text_page_boxes(p['words'], dpi)
+                boxes = json.loads(box_path.read_text())
             else:
-                angle = estimate_skew(img)
-                if abs(angle) >= DESKEW_MIN_DEG:
-                    img, _ = deskew(img, angle)
-                engine = engine or get_primary_engine(self.s)
-                boxes = engine.read_page(img)
-            cv2.imwrite(str(img_path), img)
-            cv2.imwrite(str(pages_dir / f'p{pno:02d}.jpg'),
-                        cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
-                        [cv2.IMWRITE_JPEG_QUALITY, 80])
-            box_path.write_text(json.dumps(boxes, ensure_ascii=False))
+                with doc_lock:
+                    img = render_page(doc, p['index'], dpi)
+                if p['kind'] == 'text':
+                    boxes = pdf_parser.text_page_boxes(p['words'], dpi)
+                else:
+                    angle = estimate_skew(img)
+                    if abs(angle) >= DESKEW_MIN_DEG:
+                        img, _ = deskew(img, angle)
+                    boxes = ocr_engine().read_page(img)
+                cv2.imwrite(str(img_path), img)
+                cv2.imwrite(str(pages_dir / f'p{pno:02d}.jpg'),
+                            cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
+                            [cv2.IMWRITE_JPEG_QUALITY, 80])
+                box_path.write_text(json.dumps(boxes, ensure_ascii=False))
+                del img
+            with prog_lock:
+                done[0] += 1
+                self.progress('ocr', done[0] / n_pages, f'Trang {done[0]}/{n_pages}')
+            return pno, boxes
+
+        if n_threads == 1:
+            results = map(one_page, info)
+        else:
+            pool = ThreadPoolExecutor(n_threads)
+            results = pool.map(one_page, info)
+        for pno, boxes in results:
             page_boxes[pno] = boxes
+        if n_threads > 1:
+            pool.shutdown()
         doc.close()
         timings['ocr_pages'] = round(time.time() - t0, 1)
         page_kind = {p['index'] + 1: p['kind'] for p in info}

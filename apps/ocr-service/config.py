@@ -38,6 +38,8 @@ class Settings:
     # give a faster remote worker this many seconds to take a new job before this worker does
     # (only while a remote worker answered a wake-up in the last 10 minutes). 0 = take jobs at once
     queue_defer: float = field(default_factory=lambda: float(_env('QUEUE_DEFER_SECONDS', '0')))
+    # scanned pages OCR'd at the same time (each needs ~0.6-1 GB). 1 = one page after the other
+    page_workers: int = field(default_factory=lambda: int(_env('OCR_PAGE_WORKERS', '1')))
     # ONNX Runtime threads per OCR call; 0 = library default (all cores). With OCR_WORKERS pages in
     # parallel, cores / OCR_WORKERS avoids oversubscribing the CPU
     ocr_threads: int = field(default_factory=lambda: int(_env('OCR_THREADS', '0')))

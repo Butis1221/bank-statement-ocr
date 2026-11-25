@@ -30,5 +30,15 @@ def get_primary_engine(settings):
     raise RuntimeError(f'No OCR engine available: {errors}')
 
 
+def page_engine(settings):
+    """An engine for one page-OCR thread: RapidOCR gets its own instance per thread (its sessions keep
+    per-call state); other engines are shared."""
+    primary = get_primary_engine(settings)
+    from .rapid_engine import RapidEngine
+    if isinstance(primary, RapidEngine):
+        return RapidEngine(settings.ocr_max_side, settings.ocr_threads)
+    return primary
+
+
 def get_tesseract(settings):
     return TesseractEngine(settings.tesseract_cmd, settings.tesseract_lang)
