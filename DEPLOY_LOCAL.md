@@ -272,7 +272,8 @@ tệp tối đa 20 MB, mỗi tài khoản tối đa 2 tệp chờ.
 | Bản scan, 1 trang | bị dừng sau 554 s khi chạm 394 MB (giới hạn 380 MB); server vẫn chạy. Vì vậy `render.yaml` đặt `OCR_ALLOW_SCAN=0` để từ chối bản scan ngay |
 | 30 trình duyệt cùng hỏi trạng thái + trang chủ trong lúc xử lý 1 tệp 10 trang | 48 yêu cầu/s, 0 lỗi, p50 100 ms, p95 193 ms; nhưng tệp 10 trang mất 61 s thay vì 23 s (0,1 CPU dùng chung) |
 | 5 tệp tải lên cùng lúc từ 1 tài khoản | nhận 2, từ chối 3 với HTTP 429 (`MAX_ACTIVE_JOBS=2`) |
-| Lần mở đầu tiên sau khi ngủ | __COLD_START__ |
+| Lần mở đầu tiên sau khi ngủ | Chưa đo được: sau 17 phút mình không gửi yêu cầu nào, service vẫn trả lời trong 0,3 s (chưa ngủ, có thể do có truy cập khác). Tài liệu Render ghi khoảng 1 phút |
+| Mở lại sao kê cũ sau khi service khởi động lại (đĩa bị xoá) | Được: kết quả dựng lại từ database, kể cả ô đã sửa; ảnh trang thì không còn |
 
 Kết luận: Render free dùng được cho **PDF xuất từ ngân hàng** (có lớp chữ) với vài người dùng; **không** dùng được cho bản scan.
 Muốn đọc bản scan cần máy ≥ 1–2 GB RAM và 1–2 CPU (máy của bạn, Oracle Always Free, hoặc gói trả phí).
