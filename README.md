@@ -50,11 +50,12 @@ pdf-to-excel/
 
 ## Chạy
 
-### Bản dùng thử: Hugging Face Spaces + Supabase (miễn phí)
+### Bản dùng thử: Hugging Face Spaces (PRO) + Supabase (miễn phí)
+0. Hugging Face hiện yêu cầu gói **PRO** để tạo Space Docker (từ 07/2026).
 1. **Supabase**: tạo project → *Connect* → copy chuỗi **Session pooler** (`postgresql://postgres.xxx:[MẬT KHẨU]@aws-…pooler.supabase.com:5432/postgres`).
 2. **Hugging Face**: tạo Space *Docker / Blank / Private* → *Settings → Variables and secrets* → secret `DATABASE_URL` = chuỗi trên.
 3. **Hugging Face → Settings → Access Tokens**: tạo token quyền *Write*.
-4. **GitHub repo → Settings → Secrets and variables → Actions**: secret `HF_TOKEN` = token trên; variable `HF_SPACE` = `<user-hf>/<tên-space>`.
+4. **GitHub repo → Settings → Secrets and variables → Actions**: secret `HF_TOKEN` = token trên; (tuỳ chọn) variable `HF_SPACE` = `<user-hf>/<tên-space>`, mặc định `Jayson1221/sao-ke-pdf-excel`.
 5. Push lên `main` (hoặc *Actions → Deploy to Hugging Face Space → Run workflow*): Action đẩy `apps/ocr-service` sang Space, Space tự build.
 
 Space free: 2 vCPU / 16 GB RAM, ngủ sau 48 giờ không dùng (mở lại tự chạy, mất ~1 phút). Ổ đĩa của Space bị xoá

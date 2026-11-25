@@ -8,7 +8,7 @@ on:
 
 env:
   # repository variable: <hf-username>/<space-name>
-  HF_SPACE: ${{ vars.HF_SPACE }}
+  HF_SPACE: ${{ vars.HF_SPACE || 'Jayson1221/sao-ke-pdf-excel' }}
   HAS_TOKEN: ${{ secrets.HF_TOKEN != '' }}
 
 jobs:
