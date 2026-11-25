@@ -79,10 +79,28 @@ class Tunnel:
     def start(self):
         threading.Thread(target=self._run, daemon=True, name='tunnel').start()
 
+    @staticmethod
+    def kill_leftover():
+        """A tunnel left running by a previous run of this worker that was killed (kill -9, crash)."""
+        pid_file = settings.data_dir / 'tunnel.pid'
+        try:
+            pid = int(pid_file.read_text())
+            cmd = subprocess.run(['ps', '-p', str(pid), '-o', 'command='], capture_output=True, text=True).stdout
+            if 'cloudflared' in cmd and '--url http://127.0.0.1:' in cmd:
+                os.kill(pid, signal.SIGTERM)
+                log.info('stopped a tunnel left by a previous run (pid %s)', pid)
+        except (OSError, ValueError):
+            pass
+
     def _run(self):
+        self.kill_leftover()
         while not stopping.is_set():
             self.proc = subprocess.Popen([CLOUDFLARED, 'tunnel', '--no-autoupdate', '--url', f'http://127.0.0.1:{self.port}'],
                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            try:
+                (settings.data_dir / 'tunnel.pid').write_text(str(self.proc.pid))
+            except OSError:
+                pass
             for line in self.proc.stderr:
                 m = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', line)
                 if m and m.group(0) != self.url:

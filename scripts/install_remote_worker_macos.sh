@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the remote OCR worker as a macOS LaunchAgent: it starts when you log in and is restarted if
-# it stops. Run it from the copy of the repository the worker should use (it must stay where it is).
+# it stops. ProcessType Standard: "Background" would confine OCR to the efficiency cores (measured 4x slower). Run it from the copy of the repository the worker should use (it must stay where it is).
 #   ./scripts/install_remote_worker_macos.sh             install (or update) and start
 #   ./scripts/install_remote_worker_macos.sh --uninstall stop and remove
 # Needs .env.worker in the repository root (see scripts/remote_worker.sh), Homebrew tesseract + cloudflared.
@@ -64,7 +64,7 @@ cat > "$PLIST" <<PLIST
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>$LOG_DIR/worker.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/worker.log</string>
 </dict>
