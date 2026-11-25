@@ -33,7 +33,7 @@ ol { padding: 0; list-style: none; }
 .nav { position: sticky; top: 0; z-index: 50; background: rgba(10, 12, 11, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
 .nav-in { display: flex; align-items: center; gap: 28px; height: 60px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -.01em; text-decoration: none; white-space: nowrap; }
-.brand i { font-style: normal; color: var(--accent); font-family: var(--mono); }
+.brand i { font-style: normal; color: var(--accent); }    /* the full stop of "Khớp." */
 .brand.small { font-size: 14px; }
 .mark { width: 22px; height: 22px; flex: none; }
 .nav-links { display: flex; gap: 28px; margin-left: auto; font-size: 14px; }

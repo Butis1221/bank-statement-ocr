@@ -1,4 +1,4 @@
-# pdf-to-excel — Sao kê ngân hàng PDF → Excel (Zero LLM API Cost)
+# Khớp — Sao kê ngân hàng PDF → Excel, khớp đến từng đồng (Zero LLM API Cost)
 
 Chuyển sao kê ngân hàng (PDF văn bản hoặc PDF scan) sang Excel, **tự kiểm tra số dư** và đánh dấu
 những ô không xác minh được để người dùng đối chiếu với ảnh gốc. Không dùng API AI trả phí:

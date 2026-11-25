@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -832,7 +833,8 @@ func TestHistoryPaging(t *testing.T) {
 	jobs := page["jobs"].([]any)
 	want(t, len(jobs) == 2 && page["has_more"] == true && jobs[0].(map[string]any)["filename"] == "f4.pdf", "first page: %s", out)
 	last := jobs[1].(map[string]any)["created_at"].(float64)
-	_, out = g.do(c, "GET", fmt.Sprintf("/api/jobs?limit=10&before=%f", last), nil)
+	// the cursor goes back exactly as received (like the page does): %f would round it up past the next job
+	_, out = g.do(c, "GET", "/api/jobs?limit=10&before="+strconv.FormatFloat(last, 'f', -1, 64), nil)
 	page = decode(t, out)
 	jobs = page["jobs"].([]any)
 	want(t, len(jobs) == 3 && page["has_more"] == false && jobs[0].(map[string]any)["filename"] == "f2.pdf", "second page: %s", out)

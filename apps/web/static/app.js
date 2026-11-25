@@ -389,8 +389,11 @@ function overall(st) {
 }
 
 let jobImages = true;      // page images are deleted after JOB_TTL_HOURS; the saved result stays
+let cardsShown = 8;        // review cards shown at once (a long scan can have many)
 window.openJob = (id) => {
-  jobId = id; result = null; preview = null; jobImages = true;
+  // the open statement's row works as a toggle: clicking it again folds the result away
+  if (id === jobId && !$('job').hidden && !$('tab-convert').hidden) return closeJob();
+  jobId = id; result = null; preview = null; jobImages = true; cardsShown = 8;
   if ($('tab-convert').hidden) showTab('convert');
   location.hash = id; $('imgNote').hidden = true;
   $('job').hidden = false; $('progress').hidden = false; $('progress').classList.remove('err'); $('dl').hidden = true;
@@ -400,6 +403,24 @@ window.openJob = (id) => {
   $('job').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   poll();
 };
+
+window.closeJob = () => {
+  jobId = null; result = null; preview = null;
+  $('job').hidden = true;
+  history.replaceState(null, '', location.pathname + location.search);
+  document.querySelectorAll('.joblist li.active').forEach((li) => li.classList.remove('active'));
+};
+$('closeJob').onclick = closeJob;
+// the browser's Back / Forward buttons open and close statements too (opening one adds #<id> to the address)
+window.addEventListener('hashchange', () => {
+  const h = location.hash.slice(1);
+  if (/^[0-9a-f]{32}$/.test(h)) { if (h !== jobId) openJob(h); } else if (jobId) closeJob();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('job').hidden || document.querySelector('dialog[open]')) return;
+  if (e.target instanceof Element && e.target.closest('input, textarea, select, .fs')) return;   // Esc there belongs to the field
+  closeJob();
+});
 
 async function poll() {
   const id = jobId;
@@ -474,7 +495,10 @@ function renderCards() {
   for (const t of result.transactions) for (const cell of t.review_cells) items.push([t, cell]);
   $('review').hidden = items.length === 0;
   $('rcount').textContent = items.length;
-  $('cards').innerHTML = items.map(([t, cell]) => {
+  const rest = items.length - cardsShown;
+  $('cardsMore').hidden = rest <= 0;
+  $('cardsMore').textContent = `Hiện thêm ${Math.min(8, rest)} ô · còn ${rest} ô chưa hiện`;
+  $('cards').innerHTML = items.slice(0, cardsShown).map(([t, cell]) => {
     const raw = t.ocr_raw[`${cell}_text`] ?? t.ocr_raw[cell];
     const sug = t.suggestions[cell];
     return `<div class="rc">
@@ -494,20 +518,92 @@ function renderCards() {
   }).join('');
 }
 
+// ---- output table: one page at a time (a long statement has thousands of rows), with filter and search
+const PV = { job: null, page: 1, size: Number(LS.get('pvSize', 50)) || 50, review: false, q: '', hay: [], nRev: 0 };
+const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+const isRevRow = (r) => r.status === 'REVIEW' || r.cells.some((c) => c.review);
+
 function renderPreview() {
   $('previewCard').hidden = false;
+  if (PV.job !== jobId) {                               // another statement: start from the top
+    Object.assign(PV, { job: jobId, page: 1, review: false, q: '' });
+    $('pvSearch').value = '';
+  }
   $('pvTpl').textContent = `— ${preview.template}, bắt đầu từ dòng ${preview.start_row}`;
   const cols = preview.columns;
+  const n = preview.rows.length;
   $('pv').querySelector('thead').innerHTML = '<tr><th>STT</th>' + cols.map((c, i) =>
     `<th class="${MONEY.has(c.source) ? 'r' : ''}"><div>${c.letter} · ${esc(c.header || c.source_label)}</div>
       <div class="muted small">${esc(c.source_label || '')}</div>
-      <button class="ghost sm" onclick="copyColumn(${i}, this)">Copy</button></th>`).join('') + '</tr>';
-  $('pv').querySelector('tbody').innerHTML = preview.rows.map((r) => `<tr onclick="showCell(${r.stt}, 'balance')">
+      <button class="ghost sm" onclick="copyColumn(${i}, this)" title="Chép cả cột (${n} dòng)">Copy</button></th>`).join('') + '</tr>';
+  // what a search looks in: every cell, also numbers without separators ("15534000" finds 15,534,000)
+  PV.hay = preview.rows.map((r) => {
+    const t = fold(`${r.stt} ${r.cells.map((c) => (c.v ?? '')).join(' ')} ${r.cells.map((c, i) => (MONEY.has(cols[i].source) ? fmt(c.v) : '')).join(' ')}`);
+    return `${t} ${t.replace(/[.,]/g, '')}`;
+  });
+  PV.nRev = preview.rows.filter(isRevRow).length;
+  if (!PV.nRev) PV.review = false;
+  $('pvSize').value = String(PV.size); $('pvSize').fsSync();
+  drawRows();
+}
+
+function pvRows() {
+  const terms = fold(PV.q).split(/\s+/).filter(Boolean).map((w) => (/^[\d.,]+$/.test(w) ? w.replace(/[.,]/g, '') : w));
+  return preview.rows.filter((r, i) => (!PV.review || isRevRow(r)) && terms.every((w) => PV.hay[i].includes(w)));
+}
+
+function drawRows() {
+  const cols = preview.columns;
+  const rows = pvRows();
+  const pages = Math.max(1, Math.ceil(rows.length / PV.size));
+  PV.page = Math.min(Math.max(1, PV.page || 1), pages);
+  const start = (PV.page - 1) * PV.size;
+  const slice = rows.slice(start, start + PV.size);
+  $('pv').querySelector('tbody').innerHTML = slice.map((r) => `<tr class="${jobImages ? '' : 'noimg'}" onclick="showCell(${r.stt}, 'balance')">
     <td>${r.stt}</td>` + r.cells.map((c, i) => {
       const money = MONEY.has(cols[i].source);
       return `<td class="${money ? 'r' : ''} ${c.review ? 'rev' : ''} ${cols[i].source === 'description' ? 'desc' : ''}">${money ? fmt(c.v) : esc(c.v ?? '')}</td>`;
     }).join('') + '</tr>').join('');
+  const total = preview.rows.length;
+  $('pvScroll').hidden = rows.length === 0;
+  $('pvEmpty').hidden = rows.length > 0;
+  $('pvEmpty').textContent = PV.q ? `Không có dòng nào khớp “${PV.q}”${PV.review ? ' trong các dòng cần kiểm tra' : ''}.` : 'Không còn dòng nào cần kiểm tra.';
+  $('pvRange').textContent = rows.length
+    ? `Dòng ${start + 1}–${start + slice.length} / ${rows.length}${rows.length !== total ? ` · lọc từ ${total}` : ''}` : '';
+  $('pvAllN').textContent = total; $('pvRevN').textContent = PV.nRev;
+  $('pvRev').hidden = PV.nRev === 0;
+  $('pvAll').setAttribute('aria-pressed', String(!PV.review)); $('pvRev').setAttribute('aria-pressed', String(PV.review));
+  $('pvPager').hidden = total <= 25;                    // a short statement fits on one page
+  $('pvPage').value = PV.page; $('pvPages').textContent = pages;
+  $('pvFirst').disabled = $('pvPrev').disabled = PV.page <= 1;
+  $('pvNext').disabled = $('pvLast').disabled = PV.page >= pages;
 }
+
+function goPage(p) {
+  PV.page = p; drawRows();
+  $('pvScroll').scrollTop = 0;
+  const top = $('pvScroll').getBoundingClientRect().top;
+  if (top < 64) $('previewCard').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+$('pvFirst').onclick = () => goPage(1);
+$('pvPrev').onclick = () => goPage(PV.page - 1);
+$('pvNext').onclick = () => goPage(PV.page + 1);
+$('pvLast').onclick = () => goPage(Infinity);
+$('pvPage').onchange = (e) => goPage(parseInt(e.target.value, 10) || 1);
+$('pvPage').onfocus = (e) => e.target.select();
+fancySelect($('pvSize'));
+$('pvSize').onchange = (e) => {
+  const first = (PV.page - 1) * PV.size;               // keep the first visible row on screen
+  PV.size = Number(e.target.value); LS.set('pvSize', PV.size);
+  goPage(Math.floor(first / PV.size) + 1);
+};
+let pvTimer = null;
+$('pvSearch').oninput = (e) => {
+  clearTimeout(pvTimer);
+  pvTimer = setTimeout(() => { PV.q = e.target.value.trim(); PV.page = 1; drawRows(); }, 150);
+};
+$('pvAll').onclick = () => { PV.review = false; goPage(1); };
+$('pvRev').onclick = () => { PV.review = true; goPage(1); };
 
 function colText(i) {
   return preview.rows.map((r) => {
@@ -566,6 +662,7 @@ window.confirmCell = async (stt, cell) => {
 };
 
 $('del').onclick = () => deleteJobConfirmed(jobId, $('jobTitle').textContent);
+$('cardsMore').onclick = () => { cardsShown += 8; renderCards(); };
 
 // ------------------------------------------------------------------ init
 fetch('auth/status').then((r) => r.json()).then((s) => {

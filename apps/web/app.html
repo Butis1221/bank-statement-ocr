@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sao kê PDF → Excel</title>
+<title>Khớp · Chuyển sao kê PDF sang Excel</title>
 <meta name="theme-color" content="#0f1311">
 <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,7 +15,7 @@
 <header class="bar">
   <a class="brand" href="./" title="Về trang giới thiệu">
     <svg class="mark" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 10h26M10 10v17" stroke="currentColor" stroke-width="2"/><rect x="14" y="14" width="9" height="9" fill="#c8f547"/></svg>
-    <span>Sao kê <i>→</i> Excel</span>
+    <span>Khớp<i>.</i></span>
   </a>
   <nav class="tabs">
     <button data-tab="convert" class="tab active">Chuyển đổi</button>
@@ -77,6 +77,7 @@
           <div class="actions">
             <a id="dl" class="btn" href="#" hidden>Tải file output</a>
             <button id="del" class="ghost">Xoá dữ liệu</button>
+            <button id="closeJob" type="button" class="ghost close" title="Đóng kết quả (Esc)"><span aria-hidden="true">✕</span> Đóng</button>
           </div>
         </div>
         <div id="progress"><div class="progress"><div id="pbar"></div></div><p id="pmsg" class="muted"></p></div>
@@ -88,6 +89,7 @@
         <h2>Cần kiểm tra <span id="rcount" class="pill"></span></h2>
         <p class="muted small">Ô màu cam chưa được xác minh tự động. Giá trị đang điền (nếu có) chỉ là <b>đề xuất</b> — so với ảnh gốc rồi bấm Xác nhận, hoặc sửa lại.</p>
         <div id="cards" class="cards"></div>
+        <div class="row center"><button type="button" id="cardsMore" class="ghost" hidden></button></div>
       </section>
 
       <section class="card" id="previewCard" hidden>
@@ -95,8 +97,29 @@
           <h2>Output <span id="pvTpl" class="muted small"></span></h2>
           <button id="copyAll" class="ghost">Copy cả bảng</button>
         </div>
-        <p class="muted small">Bấm “Copy” ở đầu cột để chép cả cột rồi dán vào Excel.</p>
-        <div class="scroll"><table id="pv"><thead></thead><tbody></tbody></table></div>
+        <p class="muted small">Bấm “Copy” ở đầu cột để chép cả cột (mọi trang) rồi dán vào Excel. Bấm vào một dòng để xem trên trang gốc.</p>
+        <div class="pvtools">
+          <input type="search" id="pvSearch" placeholder="Tìm trong bảng: diễn giải, số tiền, ngày…" autocomplete="off" aria-label="Tìm trong bảng">
+          <div class="seg" role="group" aria-label="Lọc dòng">
+            <button type="button" id="pvAll" aria-pressed="true">Tất cả <b id="pvAllN"></b></button>
+            <button type="button" id="pvRev" aria-pressed="false">Cần kiểm tra <b id="pvRevN"></b></button>
+          </div>
+          <span id="pvRange" class="muted small"></span>
+        </div>
+        <div class="scroll" id="pvScroll"><table id="pv"><thead></thead><tbody></tbody></table></div>
+        <p id="pvEmpty" class="empty" hidden></p>
+        <div class="pager" id="pvPager">
+          <div class="pg">
+            <button type="button" class="ghost sm" id="pvFirst" title="Trang đầu" aria-label="Trang đầu">«</button>
+            <button type="button" class="ghost sm" id="pvPrev">‹ Trước</button>
+            <span class="small">Trang <input id="pvPage" inputmode="numeric" aria-label="Đến trang"> / <b id="pvPages"></b></span>
+            <button type="button" class="ghost sm" id="pvNext">Sau ›</button>
+            <button type="button" class="ghost sm" id="pvLast" title="Trang cuối" aria-label="Trang cuối">»</button>
+          </div>
+          <label class="pgsize small">Dòng mỗi trang
+            <select id="pvSize"><option>25</option><option>50</option><option>100</option><option>200</option></select>
+          </label>
+        </div>
       </section>
     </section>
   </section>
