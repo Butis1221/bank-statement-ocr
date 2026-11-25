@@ -16,6 +16,7 @@ type Config struct {
 	InternalToken string // shared secret for the calls to the OCR service
 
 	AppPassword        string // admin password (HTTP Basic, user "admin")
+	AppPasswordSHA256  string // or only its SHA-256 (hex): the password itself never sits in the config
 	GoogleClientID     string
 	GoogleClientSecret string
 	AllowedEmails      string // comma separated e-mails / @domains; empty = any Google account
@@ -63,6 +64,7 @@ func loadConfig() Config {
 		InternalToken: env("INTERNAL_TOKEN", ""),
 
 		AppPassword:        env("APP_PASSWORD", ""),
+		AppPasswordSHA256:  strings.ToLower(env("APP_PASSWORD_SHA256", "")),
 		GoogleClientID:     env("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
 		AllowedEmails:      env("ALLOWED_EMAILS", ""),

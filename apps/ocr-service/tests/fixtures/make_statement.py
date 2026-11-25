@@ -48,7 +48,7 @@ def _text(c, x, y, s, size=7, right=False):
 
 def write_pdf(path, tx, opening, per_page=30):
     c = canvas.Canvas(str(path), pagesize=A4)
-    period_from, period_to = tx[0]['booking_date'].replace(day=1), date(2026, 9, 30)
+    period_from, period_to = tx[0]['booking_date'].replace(day=1), max(date(2026, 9, 30), tx[-1]['value_date'])
     pages = [tx[i:i + per_page] for i in range(0, len(tx), per_page)]
     for pi, chunk in enumerate(pages):
         y = 230

@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,7 +67,23 @@ func (a *App) googleEnabled() bool {
 }
 
 // authRequired is false only for a local install with neither Google nor a password configured.
-func (a *App) authRequired() bool { return a.googleEnabled() || a.cfg.AppPassword != "" }
+func (a *App) authRequired() bool { return a.googleEnabled() || a.adminPasswordSet() }
+
+func (a *App) adminPasswordSet() bool {
+	return a.cfg.AppPassword != "" || a.cfg.AppPasswordSHA256 != ""
+}
+
+// adminPassword checks the admin password against APP_PASSWORD and/or APP_PASSWORD_SHA256.
+func (a *App) adminPassword(pw string) bool {
+	if a.cfg.AppPassword != "" && subtle.ConstantTimeCompare([]byte(pw), []byte(a.cfg.AppPassword)) == 1 {
+		return true
+	}
+	if a.cfg.AppPasswordSHA256 != "" {
+		sum := sha256.Sum256([]byte(pw))
+		return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(a.cfg.AppPasswordSHA256)) == 1
+	}
+	return false
+}
 
 var ruleSplit = regexp.MustCompile(`[,\s]+`)
 
@@ -174,8 +191,8 @@ func (a *App) identify(r *http.Request) *User {
 			}
 		}
 	}
-	if a.cfg.AppPassword != "" {
-		if _, pw, ok := r.BasicAuth(); ok && subtle.ConstantTimeCompare([]byte(pw), []byte(a.cfg.AppPassword)) == 1 {
+	if a.adminPasswordSet() {
+		if _, pw, ok := r.BasicAuth(); ok && pw != "" && a.adminPassword(pw) {
 			return &User{ID: "", Name: "admin", Via: "password"}
 		}
 	}
@@ -328,7 +345,7 @@ func (a *App) readIDToken(idToken, nonce string) (map[string]any, error) {
 
 func (a *App) authStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"google": a.googleEnabled(), "password": a.cfg.AppPassword != "",
+	writeJSON(w, http.StatusOK, map[string]any{"google": a.googleEnabled(), "password": a.adminPasswordSet(),
 		"required": a.authRequired(), "user": a.identify(r)})
 }
 

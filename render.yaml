@@ -25,6 +25,8 @@ services:
         sync: false
       - key: APP_PASSWORD            # admin password (user "admin"); read it in the Environment tab
         generateValue: true
+      - key: APP_PASSWORD_SHA256     # a second admin password, stored only as its SHA-256 (not reversible)
+        value: e299b3c77954b93117cb1c4687bb9e037ddb7dda02cdde5a18f6827cade4b4c5
       - key: SESSION_SECRET
         generateValue: true
       - key: INTERNAL_TOKEN

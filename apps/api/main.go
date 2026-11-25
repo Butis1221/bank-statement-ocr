@@ -41,7 +41,7 @@ func main() {
 		_ = srv.Shutdown(shut)
 	}()
 	log.Printf("api listening on %s (google sign-in: %v, admin password: %v, ocr: %s)",
-		cfg.Addr, app.googleEnabled(), cfg.AppPassword != "", cfg.OCRURL)
+		cfg.Addr, app.googleEnabled(), app.adminPasswordSet(), cfg.OCRURL)
 	if !app.authRequired() {
 		log.Printf("WARNING: no sign-in configured (APP_PASSWORD / GOOGLE_CLIENT_ID): do not expose this publicly")
 	}

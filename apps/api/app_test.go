@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -396,6 +398,22 @@ func TestAdminPassword(t *testing.T) {
 	want(t, resp.StatusCode == 200, "api with the password: %d", resp.StatusCode)
 	resp, _ = g.do(c, "GET", "/app", nil, "Authorization", basic("s3cret"))
 	want(t, resp.StatusCode == 200, "/app with the password: %d", resp.StatusCode)
+}
+
+func TestAdminPasswordHashOnly(t *testing.T) {
+	sum := sha256.Sum256([]byte("long-random-pass"))
+	g := newRig(t, func(c *Config) { c.AppPasswordSHA256 = hex.EncodeToString(sum[:]) })
+	basic := func(pw string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:"+pw)) }
+	resp, _ := g.do(g.client(), "GET", "/api/templates", nil)
+	want(t, resp.StatusCode == 401, "no password: %d", resp.StatusCode)
+	for _, pw := range []string{"wrong", "", hex.EncodeToString(sum[:])} {
+		resp, _ = g.do(g.client(), "GET", "/api/templates", nil, "Authorization", basic(pw))
+		want(t, resp.StatusCode == 401, "password %q must be refused: %d", pw, resp.StatusCode)
+	}
+	resp, _ = g.do(g.client(), "GET", "/api/templates", nil, "Authorization", basic("long-random-pass"))
+	want(t, resp.StatusCode == 200, "right password: %d", resp.StatusCode)
+	_, body := g.do(g.client(), "GET", "/auth/status", nil)
+	want(t, strings.Contains(body, `"password":true`) && strings.Contains(body, `"required":true`), "status: %s", body)
 }
 
 func TestGoogleSignInSessionAndLogout(t *testing.T) {
