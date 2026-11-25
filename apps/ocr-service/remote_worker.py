@@ -225,7 +225,8 @@ def run_job(q: JobQueue, job: dict):
 
 # ------------------------------------------------------------------ main loop
 def serve():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s', force=True)
+    logging.getLogger('httpx').setLevel(logging.WARNING)     # one line per job is enough in a long-running log
     missing = [k for k, v in {'DATABASE_URL': settings.database_url, 'API_URL': API_URL, 'WORKER_TOKEN': WORKER_TOKEN}.items() if not v]
     if missing:
         sys.exit(f'missing settings: {", ".join(missing)}')

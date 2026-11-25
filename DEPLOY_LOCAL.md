@@ -315,8 +315,13 @@ brew install tesseract cloudflared
 ```
 🛑 Tạo `.env.worker` (không commit): `DATABASE_URL` (chuỗi Neon), `API_URL=https://<service>.onrender.com`,
 `WORKER_TOKEN` (chuỗi ngẫu nhiên; Render chỉ lưu `WORKER_TOKEN_SHA256` của nó trong `render.yaml`), `DATA_DIR`.
-Chạy: `./scripts/remote_worker.sh` (log ra màn hình; Ctrl+C để dừng). Kiểm tra: `/health` của Render báo
+Chạy thử: `./scripts/remote_worker.sh` (log ra màn hình; Ctrl+C để dừng). Kiểm tra: `/health` của Render báo
 `"remote_workers":{"registered":1,…}`.
+
+Cho chạy lâu dài (macOS): clone repo vào một chỗ cố định (ví dụ `~/.saoke-worker/app`), đặt `.env.worker` vào đó, rồi
+`./scripts/install_remote_worker_macos.sh`. Worker thành LaunchAgent: tự chạy khi đăng nhập, tự khởi động lại nếu dừng,
+log ở `~/.saoke-worker/worker.log`. Cập nhật: `git pull` trong thư mục đó rồi chạy lại script. Gỡ: thêm `--uninstall`.
+Máy ngủ thì worker cũng ngừng; bản scan chờ đến khi máy thức. Muốn máy không ngủ khi cắm sạc: System Settings → Battery → Options.
 
 Kết quả đo ngày 25/11/2026 (Mac Apple Silicon 8 nhân, bản scan giả lập 4 trang, 117 giao dịch):
 
