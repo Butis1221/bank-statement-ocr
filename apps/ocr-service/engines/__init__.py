@@ -25,7 +25,7 @@ def get_primary_engine(settings):
             log.warning('PaddleOCR unavailable (%s); falling back to RapidOCR', str(e)[:200])
     if choice in ('auto', 'rapid'):
         from .rapid_engine import RapidEngine
-        _primary = RapidEngine(settings.ocr_max_side)
+        _primary = RapidEngine(settings.ocr_max_side, settings.ocr_threads)
         return _primary
     raise RuntimeError(f'No OCR engine available: {errors}')
 

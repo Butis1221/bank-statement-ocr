@@ -42,6 +42,15 @@ class Db:
                         raise
 
 
+    def close(self):
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                finally:
+                    self._conn = None
+
+
 class Archive(Db):
     """The saved content of finished statements (table `job_results`, created by the Go API).
 
@@ -70,17 +79,43 @@ class JobQueue(Db):
         super().__init__(url)
         self.worker = worker
 
-    def claim(self):
-        """Take the oldest queued job, or None."""
+    def claim(self, scan=True, defer=0.0):
+        """Take the oldest queued job this worker can do, or None.
+
+        scan=False skips jobs handed off as needing OCR. defer > 0 leaves jobs younger than that many seconds
+        to a remote worker, but only while one answered a wake-up in the last 10 minutes (it is on).
+        """
         now = time.time()
         row = self._exec('''
-            WITH j AS (SELECT id FROM jobs WHERE state = 'queued' ORDER BY created_at
-                       FOR UPDATE SKIP LOCKED LIMIT 1)
+            WITH j AS (SELECT id FROM jobs WHERE state = 'queued'
+                         AND (needs IS NULL OR %(scan)s)
+                         AND (%(defer)s = 0 OR created_at < %(now)s - %(defer)s
+                              OR NOT EXISTS (SELECT 1 FROM workers WHERE wake_ok_at > %(now)s - 600))
+                       ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
             UPDATE jobs SET state = 'running', stage = 'start', progress = 0, message = 'Bắt đầu xử lý', error = NULL,
-                   worker = %s, attempts = attempts + 1, started_at = %s, updated_at = %s
+                   worker = %(worker)s, attempts = attempts + 1, started_at = %(now)s, updated_at = %(now)s
             FROM j WHERE jobs.id = j.id
-            RETURNING jobs.id, jobs.pdf_password, jobs.bank''', (self.worker, now, now), fetch=True)
+            RETURNING jobs.id, jobs.pdf_password, jobs.bank''',
+            {'worker': self.worker, 'now': now, 'scan': bool(scan), 'defer': float(defer)}, fetch=True)
         return row and {'id': row[0], 'password': row[1], 'bank': row[2]}
+
+    def handoff(self, job_id, needs: str, message: str):
+        """Give the job back to the queue for a worker with `needs` (the attempt does not count)."""
+        self._exec("""UPDATE jobs SET state = 'queued', needs = %s, worker = NULL, stage = 'handoff', progress = 0,
+                      message = %s, attempts = GREATEST(attempts - 1, 0), updated_at = %s
+                      WHERE id = %s AND worker = %s""", (needs, message[:500], time.time(), job_id, self.worker))
+
+    def register(self, scan: bool, wake_url: str | None, host: str):
+        """Announce this worker: the API wakes it through wake_url when a job is queued."""
+        now = time.time()
+        self._exec("""INSERT INTO workers (id, scan, wake_url, host, registered_at, active_at)
+                      VALUES (%s, %s, %s, %s, %s, %s)
+                      ON CONFLICT (id) DO UPDATE SET scan = EXCLUDED.scan, wake_url = EXCLUDED.wake_url,
+                          host = EXCLUDED.host, registered_at = EXCLUDED.registered_at, active_at = EXCLUDED.active_at""",
+                   (self.worker, scan, wake_url, host, now, now))
+
+    def unregister(self):
+        self._exec('UPDATE workers SET wake_url = NULL, wake_ok_at = NULL WHERE id = %s', (self.worker,))
 
     def _mine(self, job_id, sets, params):
         n = self._exec(f"UPDATE jobs SET {sets}, updated_at = %s WHERE id = %s AND state = 'running' AND worker = %s",

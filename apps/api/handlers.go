@@ -366,6 +366,7 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done = true
+	a.wakeRemote("new job")
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
 
@@ -442,6 +443,12 @@ func (a *App) getJob(w http.ResponseWriter, r *http.Request) {
 	if j.State == "queued" {
 		if n, err := a.store.QueueAhead(r.Context(), j.CreatedAt); err == nil {
 			out["queue_ahead"] = n // how many uploads are in front of this one
+		}
+		if j.Needs == "scan" {
+			out["needs"] = "scan"
+			if _, awake, err := a.store.RemoteWorkers(r.Context()); err == nil {
+				out["scan_worker_on"] = awake > 0
+			}
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

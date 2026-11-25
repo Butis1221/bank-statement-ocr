@@ -23,6 +23,8 @@ type Config struct {
 	SessionSecret      string // empty = random key kept in DataDir/session.key
 	SessionDays        float64
 	PublicURL          string // https://… when the app has a fixed address
+	WorkerToken        string // remote OCR workers authenticate with this (Bearer) …
+	WorkerTokenSHA256  string // … or only its SHA-256 is configured here
 	ContactEmail       string // shown on the privacy / terms pages
 
 	JobTTLHours   float64 // page images, crops and other files of a job are deleted after this long
@@ -72,6 +74,8 @@ func loadConfig() Config {
 		SessionSecret:      env("SESSION_SECRET", ""),
 		SessionDays:        envFloat("SESSION_DAYS", 30),
 		PublicURL:          strings.TrimRight(env("PUBLIC_URL", ""), "/"),
+		WorkerToken:        env("WORKER_TOKEN", ""),
+		WorkerTokenSHA256:  strings.ToLower(env("WORKER_TOKEN_SHA256", "")),
 		ContactEmail:       env("CONTACT_EMAIL", ""),
 
 		JobTTLHours:   envFloat("JOB_TTL_HOURS", 24),

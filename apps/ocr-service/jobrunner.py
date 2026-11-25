@@ -57,6 +57,11 @@ def main() -> int:
         emit(summary=process_job(Path(job['dir']), job.get('password') or None, job.get('bank') or None, progress))
         return 0
     except Exception as e:
+        from config import settings
+        from pipeline import NeedsScanWorker
+        if isinstance(e, NeedsScanWorker) and settings.scan_handoff:
+            emit(handoff='scan', message=str(e))     # back to the queue for a worker that can OCR
+            return 0
         traceback.print_exc()
         import jobfiles
         emit(error=jobfiles.friendly_error(e))

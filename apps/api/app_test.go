@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,10 +28,12 @@ import (
 // ------------------------------------------------------------------ in-memory Store
 
 type memStore struct {
-	mu        sync.Mutex
-	templates map[string]*Template
-	owners    map[string]string
-	jobs      map[string]*Job
+	mu          sync.Mutex
+	templates   map[string]*Template
+	owners      map[string]string
+	jobs        map[string]*Job
+	wakeTargets []WakeTarget
+	wokeOK      []string
 }
 
 func newMemStore() *memStore {
@@ -205,6 +209,46 @@ func (s *memStore) DeleteExpiredJobs(_ context.Context, historyCutoff, ttlCutoff
 
 func (s *memStore) RequeueStale(context.Context, float64, int) (int64, int64, error) {
 	return 0, 0, nil
+}
+
+func (s *memStore) WakeTargets(context.Context) ([]WakeTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]WakeTarget(nil), s.wakeTargets...), nil
+}
+
+func (s *memStore) MarkWakeOK(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.wokeOK = append(s.wokeOK, id)
+	return nil
+}
+
+func (s *memStore) RemoteWorkers(context.Context) (int, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.wakeTargets), len(s.wokeOK), nil
+}
+
+func (s *memStore) OldestQueued(context.Context) (float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := 0.0
+	for _, j := range s.jobs {
+		if j.State == "queued" && (t == 0 || j.CreatedAt < t) {
+			t = j.CreatedAt
+		}
+	}
+	return t, nil
+}
+
+func (s *memStore) JobInfo(_ context.Context, id string) (string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j, ok := s.jobs[id]; ok {
+		return j.State, j.Needs, nil
+	}
+	return "", "", nil
 }
 
 func (s *memStore) finish(id string) { // what a worker does
@@ -792,4 +836,93 @@ func TestHistoryPaging(t *testing.T) {
 	page = decode(t, out)
 	jobs = page["jobs"].([]any)
 	want(t, len(jobs) == 3 && page["has_more"] == false && jobs[0].(map[string]any)["filename"] == "f2.pdf", "second page: %s", out)
+}
+
+// ------------------------------------------------------------------ remote OCR workers
+
+func TestRemoteWorkerFlow(t *testing.T) {
+	sum := sha256.Sum256([]byte("worker-secret"))
+	g := newRig(t, func(c *Config) { c.WorkerTokenSHA256 = hex.EncodeToString(sum[:]) })
+	c := g.client()
+	bearer := func(tok string) []string { return []string{"Authorization", "Bearer " + tok} }
+
+	// a worker registered a wake-up URL: a new upload calls it
+	woke := make(chan string, 4)
+	wakeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { woke <- r.URL.Path }))
+	defer wakeSrv.Close()
+	g.store.mu.Lock()
+	g.store.wakeTargets = []WakeTarget{{ID: "mac", URL: wakeSrv.URL + "/wake/abc"}}
+	g.store.mu.Unlock()
+	body, ctype := upload(nil, "scan.pdf", []byte("%PDF-1.7 scanned"))
+	_, out := g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+	jid := decode(t, out)["id"].(string)
+	select {
+	case p := <-woke:
+		want(t, p == "/wake/abc", "wake path: %s", p)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the remote worker was not woken up")
+	}
+	_, out = g.do(c, "GET", "/auth/status", nil)
+	want(t, strings.Contains(out, `"scan":true`), "a registered scan worker makes scans available: %s", out)
+
+	// handed off: the status says it waits for the scan machine
+	g.store.mu.Lock()
+	g.store.jobs[jid].Needs = "scan"
+	g.store.mu.Unlock()
+	_, out = g.do(c, "GET", "/api/jobs/"+jid, nil)
+	want(t, strings.Contains(out, `"needs":"scan"`) && strings.Contains(out, `"scan_worker_on"`), "status: %s", out)
+
+	// worker endpoints need the token and a claimed job
+	resp, _ := g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil)
+	want(t, resp.StatusCode == 401, "no token: %d", resp.StatusCode)
+	resp, _ = g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil, bearer("wrong")...)
+	want(t, resp.StatusCode == 401, "wrong token: %d", resp.StatusCode)
+	resp, _ = g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil, bearer("worker-secret")...)
+	want(t, resp.StatusCode == 404, "not claimed yet: %d", resp.StatusCode)
+
+	g.store.mu.Lock()
+	g.store.jobs[jid].State = "running"
+	g.store.mu.Unlock()
+	resp, out = g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil, bearer("worker-secret")...)
+	want(t, resp.StatusCode == 200, "input: %d", resp.StatusCode)
+	files := map[string]string{}
+	tr := tar.NewReader(strings.NewReader(out))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		b, _ := io.ReadAll(tr)
+		files[h.Name] = string(b)
+	}
+	want(t, files["input.pdf"] == "%PDF-1.7 scanned" && files["template.json"] != "", "input bundle: %d files", len(files))
+
+	// the server restarted while the worker was busy: the result recreates the directory
+	_ = os.RemoveAll(filepath.Join(g.app.jobsDir(), jid))
+	put := func(entries map[string]string) (*http.Response, string) {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(zw)
+		for name, content := range entries {
+			_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write([]byte(content))
+		}
+		_ = tw.Close()
+		_ = zw.Close()
+		return g.do(c, "PUT", "/worker/jobs/"+jid+"/result", &buf, append(bearer("worker-secret"), "Content-Type", "application/gzip")...)
+	}
+	resp, out = put(map[string]string{"../../etc/passwd": "x", "result.json": "{}"})
+	want(t, resp.StatusCode == 400 && strings.Contains(out, "unexpected file"), "path traversal refused: %d %s", resp.StatusCode, out)
+	resp, _ = put(map[string]string{"result.json": "{}"})
+	want(t, resp.StatusCode == 400, "incomplete result refused: %d", resp.StatusCode)
+	resp, out = put(map[string]string{"result.json": `{"transactions":[1]}`, "preview.json": `{"rows":[]}`, "template.json": `{"name":"T","format":"xlsx"}`,
+		"output.xlsx": "XLSX", "pages/p01.jpg": "JPG", "crops/3_balance.png": "PNG"})
+	want(t, resp.StatusCode == 200 && strings.Contains(out, `"files":6`), "result accepted: %d %s", resp.StatusCode, out)
+	g.store.finish(jid)
+	for path, wantBody := range map[string]string{"/result": `{"transactions":[1]}`, "/output": "XLSX", "/pages/1": "JPG", "/crops/3_balance.png": "PNG"} {
+		resp, out = g.do(c, "GET", "/api/jobs/"+jid+path, nil)
+		want(t, resp.StatusCode == 200 && out == wantBody, "%s after remote processing: %d %q", path, resp.StatusCode, out)
+	}
+	resp, _ = g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil)
+	want(t, resp.StatusCode == 401, "user without token: %d", resp.StatusCode)
 }

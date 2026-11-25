@@ -27,6 +27,9 @@ class FakeQueue:
     def fail(self, job_id, error):
         self.failed = error
 
+    def handoff(self, job_id, needs, message):
+        self.handed = needs
+
 
 def child(code):
     return [sys.executable, '-c', code]
@@ -101,6 +104,19 @@ def test_scans_can_be_refused_at_once(job, monkeypatch, tmp_path):
     q = FakeQueue()
     main.run_claimed(q, {'id': job_id})
     assert q.finished is None and 'bản scan' in q.failed and 'lớp chữ' in q.failed
+
+
+def test_scans_go_back_to_the_queue_for_a_scan_worker(job, monkeypatch, tmp_path):
+    from make_statement import make_scanned
+    job_id, d = job
+    make_scanned(d / 'input.pdf', tmp_path / 'scan.pdf')
+    (tmp_path / 'scan.pdf').replace(d / 'input.pdf')
+    monkeypatch.setenv('OCR_ALLOW_SCAN', '0')
+    monkeypatch.setenv('OCR_SCAN_HANDOFF', '1')
+    q = FakeQueue()
+    main.run_claimed(q, {'id': job_id})
+    assert q.handed == 'scan' and q.failed is None and q.finished is None
+    assert (d / 'input.pdf').exists()                               # the scan worker still needs it
 
 
 def test_a_job_over_the_memory_limit_fails_with_a_clear_message(job, monkeypatch):

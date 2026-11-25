@@ -205,6 +205,8 @@ def run_claimed(q, job: dict):
             result['summary'] = m['summary']
         elif 'error' in m:
             result['error'] = m['error']
+        elif 'handoff' in m:
+            result['handoff'] = m['handoff']
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
@@ -217,6 +219,10 @@ def run_claimed(q, job: dict):
         log.info('job %s: exit %s%s, peak %.0f MB, %.1f s', job_id, rc, f' ({reason})' if reason else '', peak, secs)
         if reason == 'cancelled':
             return                                   # deleted by the user or taken back by the queue
+        if rc == 0 and result.get('handoff'):
+            q.handoff(job_id, result['handoff'], 'Bản scan: đang chờ máy xử lý OCR nhận tệp')
+            log.info('job %s handed off (needs %s)', job_id, result['handoff'])
+            return
         if rc == 0 and 'summary' in result:
             archive_job(job_id, d)
             q.finish(job_id, {**result['summary'], 'worker': {'peak_rss_mb': round(peak), 'seconds': round(secs, 1)}})
@@ -240,7 +246,7 @@ def worker_loop(n: int):
     idle = 0.5
     while True:
         try:
-            job = q.claim()
+            job = q.claim(scan=settings.allow_scan, defer=settings.queue_defer)
         except Exception as e:                       # database restarting, table not created yet…
             log.warning('queue not reachable: %s', e)
             time.sleep(3)

@@ -35,6 +35,7 @@ type Job struct {
 	Message   string
 	Error     string
 	Summary   json.RawMessage
+	Needs     string // "scan": only a worker that can OCR may take it (handed off by a text-only worker)
 	CreatedAt float64
 	UpdatedAt float64
 }
@@ -62,7 +63,16 @@ type Store interface {
 	// jobs older than ttlCutoff; returns the ids so their files can be removed too.
 	DeleteExpiredJobs(ctx context.Context, historyCutoff, ttlCutoff float64) ([]string, error)
 	RequeueStale(ctx context.Context, staleBefore float64, maxAttempts int) (requeued, failed int64, err error)
+
+	// remote workers (e.g. a stronger machine that OCRs scans) and waking them up
+	WakeTargets(ctx context.Context) ([]WakeTarget, error)
+	MarkWakeOK(ctx context.Context, id string) error
+	RemoteWorkers(ctx context.Context) (registered, awake int, err error)
+	OldestQueued(ctx context.Context) (float64, error)
+	JobInfo(ctx context.Context, id string) (state, needs string, err error)
 }
+
+type WakeTarget struct{ ID, URL string }
 
 func nowSec() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
@@ -92,6 +102,14 @@ CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at DESC);
 
 -- the saved content of a finished statement (written by the OCR worker): what is needed to show it
 -- again and rebuild its output after the files on disk are gone. No page images, no PDF.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS needs TEXT;
+
+-- workers outside this server (e.g. on a stronger machine) that take jobs from the queue. They cannot be
+-- reached directly, so each one opens a tunnel and leaves a wake-up URL here.
+CREATE TABLE IF NOT EXISTS workers (
+  id TEXT PRIMARY KEY, scan BOOLEAN NOT NULL DEFAULT TRUE, wake_url TEXT, host TEXT,
+  registered_at DOUBLE PRECISION, active_at DOUBLE PRECISION, wake_ok_at DOUBLE PRECISION);
+
 CREATE TABLE IF NOT EXISTS job_results (
   job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
   result BYTEA NOT NULL, template TEXT NOT NULL, template_file BYTEA,
@@ -215,13 +233,13 @@ func (s *pgStore) CreateJob(ctx context.Context, j *Job, pdfPassword, bank strin
 }
 
 const jobCols = `id, owner, COALESCE(filename,''), COALESCE(template,''), state, COALESCE(stage,''), progress,
-	COALESCE(message,''), COALESCE(error,''), COALESCE(summary,''), created_at, updated_at`
+	COALESCE(message,''), COALESCE(error,''), COALESCE(summary,''), COALESCE(needs,''), created_at, updated_at`
 
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
 	var summary string
 	err := row.Scan(&j.ID, &j.Owner, &j.Filename, &j.Template, &j.State, &j.Stage, &j.Progress, &j.Message, &j.Error,
-		&summary, &j.CreatedAt, &j.UpdatedAt)
+		&summary, &j.Needs, &j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -319,4 +337,47 @@ func (s *pgStore) RequeueStale(ctx context.Context, staleBefore float64, maxAtte
 		return 0, failed.RowsAffected(), err
 	}
 	return re.RowsAffected(), failed.RowsAffected(), nil
+}
+
+const remoteFresh = 7 * 86400 // a worker that registered within a week counts as installed
+
+func (s *pgStore) WakeTargets(ctx context.Context) ([]WakeTarget, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, wake_url FROM workers WHERE wake_url IS NOT NULL AND registered_at > $1`, nowSec()-remoteFresh)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WakeTarget
+	for rows.Next() {
+		var t WakeTarget
+		if err := rows.Scan(&t.ID, &t.URL); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *pgStore) MarkWakeOK(ctx context.Context, id string) error {
+	_, err := s.db.Exec(ctx, `UPDATE workers SET wake_ok_at=$1 WHERE id=$2`, nowSec(), id)
+	return err
+}
+
+func (s *pgStore) RemoteWorkers(ctx context.Context) (registered, awake int, err error) {
+	err = s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE wake_url IS NOT NULL AND registered_at > $1),
+		count(*) FILTER (WHERE wake_ok_at > $2) FROM workers`, nowSec()-remoteFresh, nowSec()-600).Scan(&registered, &awake)
+	return
+}
+
+func (s *pgStore) OldestQueued(ctx context.Context) (t float64, err error) {
+	err = s.db.QueryRow(ctx, `SELECT COALESCE(min(created_at), 0) FROM jobs WHERE state='queued'`).Scan(&t)
+	return
+}
+
+func (s *pgStore) JobInfo(ctx context.Context, id string) (state, needs string, err error) {
+	err = s.db.QueryRow(ctx, `SELECT state, COALESCE(needs,'') FROM jobs WHERE id=$1`, id).Scan(&state, &needs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return
 }

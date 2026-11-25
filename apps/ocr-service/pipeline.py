@@ -32,6 +32,10 @@ from validators.reconciliation import derive_opening, reconcile
 from validators.transaction import check_dates, check_txn_ids
 
 log = logging.getLogger('pipeline')
+
+
+class NeedsScanWorker(ValueError):
+    """The statement has scanned pages and this worker is not allowed to OCR (OCR_ALLOW_SCAN=0)."""
 DESKEW_MIN_DEG = 0.3
 
 
@@ -69,7 +73,7 @@ class Pipeline:
         kinds = {p['kind'] for p in info}
         if 'scan' in kinds and not self.s.allow_scan:
             n_scan = sum(1 for p in info if p['kind'] == 'scan')
-            raise ValueError(f'Tệp có {n_scan}/{n_pages} trang là bản scan (ảnh, không có lớp chữ). Máy chủ này chỉ đọc '
+            raise NeedsScanWorker(f'Tệp có {n_scan}/{n_pages} trang là bản scan (ảnh, không có lớp chữ). Máy chủ này chỉ đọc '
                              'PDF có lớp chữ: hãy tải sao kê dạng PDF xuất trực tiếp từ ngân hàng (bôi đen được chữ).')
         source_type = 'mixed' if len(kinds) > 1 else kinds.pop()
 

@@ -430,7 +430,13 @@ async function poll() {
   }
   if (st.state === 'queued') {
     $('pbar').style.width = '2%';
-    $('pmsg').textContent = st.queue_ahead > 0 ? `Đang chờ đến lượt: còn ${st.queue_ahead} tệp phía trước.` : 'Đang chờ đến lượt…';
+    if (st.needs === 'scan') {
+      $('pmsg').textContent = st.scan_worker_on === false
+        ? 'Đây là bản scan, cần máy xử lý OCR riêng và máy đó đang tắt. Tệp sẽ được xử lý ngay khi máy bật lại; bạn có thể đóng trang.'
+        : 'Đây là bản scan: đang chuyển sang máy xử lý OCR…';
+    } else {
+      $('pmsg').textContent = st.queue_ahead > 0 ? `Đang chờ đến lượt: còn ${st.queue_ahead} tệp phía trước.` : 'Đang chờ đến lượt…';
+    }
   } else {
     $('pbar').style.width = `${Math.round(overall(st) * 100)}%`;
     $('pmsg').textContent = `${st.message || 'Đang xử lý…'} Bạn có thể đóng trang, kết quả vẫn được giữ lại.`;

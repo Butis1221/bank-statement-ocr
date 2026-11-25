@@ -208,7 +208,8 @@ func (a *App) gate(next http.Handler) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), userKey, u))
 		}
 		open := p == "/" || p == "/health" || p == "/privacy" || p == "/terms" || p == "/favicon.ico" ||
-			strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/auth/")
+			strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/auth/") ||
+			strings.HasPrefix(p, "/worker/") // remote OCR workers: checked against WORKER_TOKEN in the handlers
 		if u != nil || !a.authRequired() || open {
 			next.ServeHTTP(w, r)
 			return
@@ -350,6 +351,11 @@ func (a *App) authStatus(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if m, err := a.ocr.Meta(ctx); err == nil && m.AllowScan != nil {
 		scan = *m.AllowScan
+	}
+	if !scan && a.remoteEnabled() { // scans go to a remote worker when one is installed
+		if reg, _, err := a.store.RemoteWorkers(ctx); err == nil && reg > 0 {
+			scan = true
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"google": a.googleEnabled(), "password": a.adminPasswordSet(),
 		"required": a.authRequired(), "user": a.identify(r), "scan": scan})

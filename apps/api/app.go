@@ -25,6 +25,7 @@ type App struct {
 
 	keyOnce  sync.Once
 	keyBytes []byte
+	wake     waker
 
 	pages map[string][]byte // public pages with the settings filled in: landing, privacy, terms
 }
@@ -121,6 +122,9 @@ func (a *App) handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/crops/{name}", a.jobCrop)
 	mux.HandleFunc("GET /api/jobs/{id}/pages/{page}", a.jobPage)
 	mux.HandleFunc("POST /api/jobs/{id}/corrections", a.jobCorrections)
+
+	mux.HandleFunc("GET /worker/jobs/{id}/input", a.workerInput)
+	mux.HandleFunc("PUT /worker/jobs/{id}/result", a.workerResult)
 	return a.gate(mux)
 }
 
@@ -164,6 +168,11 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		out["templates"] = "error: " + err.Error()
 	} else if q, run, err := a.store.QueueStats(ctx); err == nil {
 		out["queue"] = map[string]int{"queued": q, "running": run}
+		if a.remoteEnabled() {
+			if reg, awake, err := a.store.RemoteWorkers(ctx); err == nil {
+				out["remote_workers"] = map[string]int{"registered": reg, "answered_last_10min": awake}
+			}
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
@@ -174,12 +183,15 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 // maintenance deletes expired jobs (uploaded statements are personal financial data) and puts
 // jobs of dead workers back in the queue.
 func (a *App) maintenance(ctx context.Context) {
-	tick := time.NewTicker(30 * time.Second)
+	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	n := 0
 	for {
-		a.requeueStale(ctx)
-		if n%4 == 0 {
+		a.nudgeRemote(ctx)
+		if n%3 == 0 {
+			a.requeueStale(ctx)
+		}
+		if n%12 == 0 {
 			a.cleanup(ctx)
 		}
 		n++
@@ -188,6 +200,14 @@ func (a *App) maintenance(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
+	}
+}
+
+// a job still queued after a while: remind the remote workers (a wake-up may have been lost, or a
+// job was handed off because it needs OCR)
+func (a *App) nudgeRemote(ctx context.Context) {
+	if t, err := a.store.OldestQueued(ctx); err == nil && t > 0 && nowSec()-t > 8 {
+		a.wakeRemote("queued")
 	}
 }
 

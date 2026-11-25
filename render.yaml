@@ -43,8 +43,14 @@ services:
         value: "1"
       - key: OCR_MAX_SIDE
         value: "1280"
-      - key: OCR_ALLOW_SCAN          # 0: scanned PDFs are refused at once with a clear message
-        value: "0"                   # (on 512 MB / 0.1 CPU they would be stopped after ~9 min anyway)
+      - key: OCR_ALLOW_SCAN          # 0: this server does not OCR (512 MB / 0.1 CPU: ~9 min and out of memory per page)
+        value: "0"
+      - key: OCR_SCAN_HANDOFF        # 1: scanned PDFs go back to the queue for a remote OCR worker
+        value: "1"                   #    (scripts/remote_worker.sh on a stronger machine)
+      - key: QUEUE_DEFER_SECONDS     # let the remote worker (much faster) take new jobs first while it is on
+        value: "4"
+      - key: WORKER_TOKEN_SHA256     # remote workers authenticate with the token whose SHA-256 is this
+        value: a9f3b65ce42c2c43d9764cc2ac72525b3acf5690d66db4649de93f2e97ec235d
       - key: OMP_NUM_THREADS
         value: "1"
       - key: MALLOC_ARENA_MAX
