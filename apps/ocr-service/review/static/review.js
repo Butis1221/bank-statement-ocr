@@ -68,18 +68,29 @@ function renderCards() {
   }).join('');
 }
 
+const DEFAULT_COLUMNS = [['stt', 'STT'], ['booking_date', 'Ngày GD'], ['booking_time', 'Giờ'], ['value_date', 'Ngày HL'],
+  ['txn_id', 'Số GD'], ['description', 'Diễn giải'], ['debit', 'Rút'], ['credit', 'Gửi'], ['balance', 'Số dư']];
+
 function renderTable() {
   $('table').hidden = false;
+  const cols = (result.columns && result.columns.length) ? result.columns : DEFAULT_COLUMNS;
+  $('tx').querySelector('thead').innerHTML = '<tr>' + cols.map(([f, h]) =>
+    `<th class="${MONEY.has(f) ? 'r' : ''}">${esc(h)}</th>`).join('') + '<th>Trạng thái</th></tr>';
   const f = $('filter').value; const q = $('q').value.trim().toLowerCase();
   const rows = result.transactions.filter((t) => (!f || t.status === f) &&
-    (!q || `${t.txn_id} ${t.description} ${t.debit ?? ''} ${t.credit ?? ''} ${t.balance ?? ''}`.toLowerCase().includes(q.replace(/,/g, ''))));
+    (!q || `${t.txn_id} ${t.description} ${t.debit ?? ''} ${t.credit ?? ''} ${t.balance ?? ''} ${Object.values(t.extra || {}).join(' ')}`
+      .toLowerCase().includes(q.replace(/,/g, ''))));
   const cls = (t, c) => t.review_cells.includes(c) ? 'rev' : t.confirmed_cells.includes(c) ? 'conf' : t.fixed_cells.includes(c) ? 'fix' : '';
-  $('tx').querySelector('tbody').innerHTML = rows.map((t) => `<tr onclick="showCell(${t.stt}, 'balance')">
-    <td>${t.stt}</td><td class="${cls(t, 'booking_date')}">${fdate(t.booking_date)}</td><td class="${cls(t, 'time')}">${t.booking_time || ''}</td>
-    <td class="${cls(t, 'value_date')}">${fdate(t.value_date)}</td><td class="${cls(t, 'txn_id')}">${esc(t.txn_id)}</td>
-    <td class="${cls(t, 'description')}">${esc(t.description)}</td>
-    <td class="r ${cls(t, 'debit')}">${fmt(t.debit)}</td><td class="r ${cls(t, 'credit')}">${fmt(t.credit)}</td>
-    <td class="r ${cls(t, 'balance')}">${fmt(t.balance)}</td><td>${STATUS_VI[t.status]}</td></tr>`).join('');
+  const val = (t, f) => {
+    if (f.startsWith('extra.')) return esc((t.extra || {})[f.slice(6)] || '');
+    if (MONEY.has(f)) return fmt(t[f]);
+    if (f === 'booking_date' || f === 'value_date') return fdate(t[f]);
+    return esc(t[f] ?? '');
+  };
+  $('tx').querySelector('tbody').innerHTML = rows.map((t) => `<tr onclick="showCell(${t.stt}, 'balance')">` +
+    cols.map(([f]) => { const c = f === 'booking_time' ? 'time' : f;
+      return `<td class="${MONEY.has(f) ? 'r ' : ''}${cls(t, c)}">${val(t, f)}</td>`; }).join('') +
+    `<td>${STATUS_VI[t.status]}</td></tr>`).join('');
 }
 
 function showCell(stt, cell) {

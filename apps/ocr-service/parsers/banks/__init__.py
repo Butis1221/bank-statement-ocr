@@ -1,8 +1,9 @@
 """Adapter registry. To add a bank: write parsers/banks/<bank>.py and register it here."""
 from .base import BankAdapter
+from .bidv import BidvAdapter
 from .sacombank import SacombankAdapter
 
-ADAPTERS = [SacombankAdapter]
+ADAPTERS = [SacombankAdapter, BidvAdapter]
 
 
 def detect_adapter(first_page_text: str, forced: str | None = None) -> BankAdapter:

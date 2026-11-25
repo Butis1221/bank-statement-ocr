@@ -11,6 +11,15 @@ from datetime import date
 class BankAdapter:
     name = 'generic'
     display_name = 'Generic'
+    # 'anchors': rows found from date/txn/time signals (works on OCR boxes and text boxes)
+    # 'ruled'  : text-layer PDF with a ruled grid, cells read directly (adapter.parse_ruled)
+    strategy = 'anchors'
+    # Excel columns: (field, header). field is a Transaction attribute or 'extra.<key>'
+    export_columns = [
+        ('stt', 'STT'), ('booking_date', 'Ngày GD'), ('booking_time', 'Giờ GD'), ('value_date', 'Ngày HL'),
+        ('txn_id', 'Số GD'), ('description', 'Diễn giải'), ('debit', 'Số tiền rút'),
+        ('credit', 'Số tiền gửi'), ('balance', 'Số dư'),
+    ]
 
     # --- text patterns
     header_re = re.compile(r'Description|Balance|Booking')          # table header row (page 1)

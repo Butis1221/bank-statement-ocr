@@ -33,7 +33,7 @@ pdf-to-excel/
 │   ├── config.py, models.py    cấu hình (env) và cấu trúc dữ liệu chuẩn (Pydantic)
 │   ├── engines/                paddle_engine.py (PP-OCRv6), rapid_engine.py (PP-OCR ONNX), tesseract_engine.py
 │   ├── preprocessing/          render.py, deskew.py, denoise.py
-│   ├── parsers/                pdf_parser.py, table_parser.py, header.py, banks/{base,sacombank}.py
+│   ├── parsers/                pdf_parser.py, table_parser.py, ruled_table.py, header.py, banks/{base,sacombank,bidv}.py
 │   ├── validators/             balance.py, transaction.py, reconciliation.py
 │   ├── recovery/               reocr.py (đọc lại từng ô), description.py (ghép 2 engine cho diễn giải)
 │   ├── exporters/excel.py
@@ -95,9 +95,17 @@ Khi một dòng sai, `validators/balance.py` xử lý theo thứ tự, **không 
 Số dư khớp **không** chứng minh Số GD / diễn giải đúng (các trường này không có tổng kiểm tra) —
 xem tiêu chí ký tự bên dưới.
 
+## Ngân hàng hỗ trợ
+| Ngân hàng | Dạng PDF | Cách đọc bảng (`strategy`) |
+|---|---|---|
+| Sacombank | scan (OCR) và PDF văn bản | `anchors`: dò dòng theo ngày / Số GD / giờ, cột theo nội dung (trang không có đường kẻ ngang) |
+| BIDV | PDF văn bản | `ruled`: bảng có đường kẻ, đọc từng ô trực tiếp (`parsers/ruled_table.py`) |
+
 ## Thêm ngân hàng mới
-Tạo `parsers/banks/<bank>.py` kế thừa `BankAdapter` (regex nhãn header/footer, mẫu Số GD,
-vị trí cột so với mép phải cột Số dư, quy tắc mã ngày), đăng ký trong `parsers/banks/__init__.py`.
+Tạo `parsers/banks/<bank>.py` kế thừa `BankAdapter`, đăng ký trong `parsers/banks/__init__.py`:
+- `detect()` nhận diện từ chữ trang 1; `export_columns` = các cột Excel đúng như sao kê của ngân hàng;
+- bảng không kẻ → `strategy = 'anchors'` + regex nhãn, mẫu Số GD, vị trí cột so với cột Số dư;
+- bảng có kẻ (PDF văn bản) → `strategy = 'ruled'` + `parse_ruled()` ánh xạ tiêu đề cột (xem `bidv.py`).
 Validator, exporter và giao diện không cần sửa.
 
 ## Tests & nghiệm thu
@@ -105,10 +113,21 @@ Validator, exporter và giao diện không cần sửa.
 cd apps/ocr-service
 pytest                                   # unit + PDF văn bản tổng hợp + API
 SACOMBANK_PDF=/path/Sacombank_Q3.26.pdf SACOMBANK_WORK=/tmp/sacom pytest tests/test_acceptance_sacombank.py -s
+BIDV_PDF=/path/Q1.2026_VND.pdf BIDV_TRUTH_XLSX=/path/Q1.2026_VND.xlsx pytest tests/test_acceptance_bidv.py -s
 ```
 Sao kê thật chứa dữ liệu cá nhân nên **không** nằm trong repo; `tests/fixtures/make_statement.py`
 sinh sao kê giả cùng bố cục để test. Thêm `tests/fixtures/sacombank_groundtruth.csv` (đã kiểm tra tay)
 để bật tiêu chí "100% số tiền so với ảnh gốc" và "≥ 99% ký tự".
+
+### Kết quả trên BIDV Q1/2026 (PDF văn bản, 4 trang) — so với file Excel do BIDV xuất
+| Chỉ số | Kết quả |
+|---|---|
+| Giao dịch | 73/73, không thiếu/thừa |
+| 10 cột dữ liệu × 73 dòng (ngày+giờ, ngày HL, mã GD, nợ, có, số dư, số CT, mã GDV, mã CN, diễn giải) | 730/730 ô khớp |
+| Diễn giải khớp tuyệt đối từng ký tự | 68/73 — 5 dòng chỉ khác số dấu cách liên tiếp (Excel gốc có ~100 dấu cách, PDF hiển thị thành xuống dòng) |
+| Số dư đầu/cuối kỳ, tổng nợ/có | khớp |
+| Thời gian | ~2 giây |
+Các cột Tài khoản/Tên/Ngân hàng đối ứng, Số tham chiếu có trong Excel của BIDV nhưng **không in trên PDF** nên không trích xuất được.
 
 ### Kết quả trên Sacombank Q3/2026 (27 trang scan, RapidOCR PP-OCRv4 + Tesseract, 2 vCPU)
 | Chỉ số | Mục tiêu | Kết quả |
@@ -126,4 +145,4 @@ sinh sao kê giả cùng bố cục để test. Thêm `tests/fixtures/sacombank_
   Bước tiếp theo: chạy `--engine paddle` và so sánh.
 - Tên chủ tài khoản ở header bị con dấu che nên đọc sai; Số tài khoản được lấy lại từ dòng trả lãi.
 - Độ chính xác Số GD/diễn giải chưa đo được vì chưa có ground truth kiểm tra tay.
-- Chỉ có adapter Sacombank; các ngân hàng khác cần file mẫu để viết adapter.
+- Mới có adapter Sacombank và BIDV (BIDV: chỉ PDF văn bản, chưa hỗ trợ bản scan). Ngân hàng khác cần file mẫu để viết adapter.

@@ -29,10 +29,11 @@ DATE = 'dd/mm/yyyy'
 STATUS_VI = {'OK': 'OK', 'FIXED': 'Đã sửa (OCR lần 2)', 'REVIEW': 'Cần kiểm tra', 'CONFIRMED': 'Đã xác nhận'}
 CELL_VI = {'booking_date': 'Ngày GD', 'value_date': 'Ngày HL', 'time': 'Giờ GD', 'txn_id': 'Số GD',
            'description': 'Diễn giải', 'debit': 'Số tiền rút', 'credit': 'Số tiền gửi', 'balance': 'Số dư'}
-COLS = ['STT', 'Ngày GD', 'Giờ GD', 'Ngày HL', 'Số GD', 'Diễn giải', 'Số tiền rút', 'Số tiền gửi', 'Số dư',
-        'Kiểm tra số dư', 'Trạng thái', 'Ghi chú']
-CELL_COL = {'booking_date': 2, 'time': 3, 'value_date': 4, 'txn_id': 5, 'description': 6,
-            'debit': 7, 'credit': 8, 'balance': 9}
+DEFAULT_COLUMNS = [('stt', 'STT'), ('booking_date', 'Ngày GD'), ('booking_time', 'Giờ GD'), ('value_date', 'Ngày HL'),
+                   ('txn_id', 'Số GD'), ('description', 'Diễn giải'), ('debit', 'Số tiền rút'),
+                   ('credit', 'Số tiền gửi'), ('balance', 'Số dư')]
+WIDTH = {'stt': 6, 'booking_date': 12, 'booking_time': 10, 'value_date': 12, 'txn_id': 18, 'description': 70,
+         'debit': 16, 'credit': 16, 'balance': 17, 'trans_code': 10, 'teller': 12, 'branch': 9}
 TX_SHEET = 'Giao dịch'
 REC_SHEET = 'Đối chiếu'
 OPENING_REF = f"'{REC_SHEET}'!$C$12"
@@ -63,53 +64,68 @@ def export(res, path, crops_dir=None):
     last = n + 1
 
     # ------------------------------------------------------------- Giao dịch
-    _header(ws, 1, COLS, [6, 12, 10, 12, 18, 60, 16, 16, 17, 14, 18, 60])
-    ws.freeze_panes = 'A2'
+    spec = [tuple(c) for c in (res.columns or DEFAULT_COLUMNS)]
+    fields = [f for f, _ in spec]
+    col_of = {f: j for j, f in enumerate(fields, 1)}
+    n_data = len(spec)
+    c_chk, c_status, c_note = n_data + 1, n_data + 2, n_data + 3
+    L = {f: get_column_letter(j) for f, j in col_of.items()}
+    LD, LC, LB = L['debit'], L['credit'], L['balance']
+    L_CHK, L_STATUS = get_column_letter(c_chk), get_column_letter(c_status)
+    widths = [WIDTH.get(f.split('.')[-1], 14) for f in fields] + [14, 18, 60]
+    _header(ws, 1, [h for _, h in spec] + ['Kiểm tra số dư', 'Trạng thái', 'Ghi chú'], widths)
+    ws.freeze_panes = 'B2'
+    cell_col = {('time' if f == 'booking_time' else f): j for f, j in col_of.items()}
+
+    def value(t, f):
+        if f.startswith('extra.'):
+            return t.extra.get(f[6:]) or None
+        return getattr(t, f)
+
     for i, t in enumerate(tx):
         r = i + 2
-        vals = [t.stt, t.booking_date, t.booking_time, t.value_date, t.txn_id, t.description,
-                t.debit, t.credit, t.balance]
-        for j, v in enumerate(vals, 1):
-            c = ws.cell(row=r, column=j, value=v)
+        for f, j in col_of.items():
+            c = ws.cell(row=r, column=j, value=value(t, f))
             c.font = _font()
             c.border = BORDER
-        for j in (2, 4):
-            ws.cell(row=r, column=j).number_format = DATE
-        for j in (7, 8, 9):
-            ws.cell(row=r, column=j).number_format = NUM
-        prev = OPENING_REF if r == 2 else f'I{r - 1}'
-        chk = ws.cell(row=r, column=10, value=f'=IF(I{r}={prev}+H{r}-G{r},"✓","✗")')
+            if f in ('booking_date', 'value_date'):
+                c.number_format = DATE
+            elif f in ('debit', 'credit', 'balance'):
+                c.number_format = NUM
+            elif f == 'description':
+                c.alignment = Alignment(wrap_text=False)
+        prev = OPENING_REF if r == 2 else f'{LB}{r - 1}'
+        chk = ws.cell(row=r, column=c_chk, value=f'=IF({LB}{r}={prev}+{LC}{r}-{LD}{r},"✓","✗")')
         chk.font = _font()
         chk.alignment = Alignment(horizontal='center')
         chk.border = BORDER
-        st = ws.cell(row=r, column=11, value=STATUS_VI[t.status])
+        st = ws.cell(row=r, column=c_status, value=STATUS_VI[t.status])
         st.font = _font(bold=t.status == 'REVIEW')
         st.border = BORDER
-        note = ws.cell(row=r, column=12, value=' '.join(t.notes) or None)
+        note = ws.cell(row=r, column=c_note, value=' '.join(t.notes) or None)
         note.font = _font(size=9)
         note.border = BORDER
-        # highlight cells
         for cell in t.fixed_cells:
-            if cell in CELL_COL:
-                ws.cell(row=r, column=CELL_COL[cell]).fill = F_FIXED
+            if cell in cell_col:
+                ws.cell(row=r, column=cell_col[cell]).fill = F_FIXED
         for cell in t.confirmed_cells:
-            if cell in CELL_COL:
-                ws.cell(row=r, column=CELL_COL[cell]).fill = F_CONFIRMED
+            if cell in cell_col:
+                ws.cell(row=r, column=cell_col[cell]).fill = F_CONFIRMED
         for cell in t.review_cells:
-            if cell in CELL_COL:
-                c = ws.cell(row=r, column=CELL_COL[cell])
+            if cell in cell_col:
+                c = ws.cell(row=r, column=cell_col[cell])
                 c.fill = F_REVIEW
                 raw = t.ocr_raw.get(f'{cell}_text') or t.ocr_raw.get(cell)
                 sug = t.suggestions.get(cell)
-                txt = f'OCR lần 1: {raw if raw is not None else "(không đọc được)"}'
+                txt = f'Lần đọc 1: {raw if raw is not None else "(không đọc được)"}'
                 if sug is not None:
                     txt += f'\nGiá trị đang điền là ĐỀ XUẤT: {sug:,}'
                 txt += '\nĐối chiếu ảnh gốc ở sheet "Cần kiểm tra".'
                 c.comment = Comment(txt, 'pdf-to-excel', width=260, height=110)
         if t.status == 'REVIEW':
-            ws.cell(row=r, column=11).fill = F_REVIEW
-    ws.auto_filter.ref = f'A1:L{last}'
-    ws.conditional_formatting.add(f'J2:J{last}', CellIsRule(operator='equal', formula=['"✗"'],
+            ws.cell(row=r, column=c_status).fill = F_REVIEW
+    ws.auto_filter.ref = f'A1:{get_column_letter(c_note)}{last}'
+    ws.conditional_formatting.add(f'{L_CHK}2:{L_CHK}{last}', CellIsRule(operator='equal', formula=['"✗"'],
                                                             fill=F_REVIEW, font=_font(bold=True, color='C00000')))
 
     # ------------------------------------------------------------- Đối chiếu
@@ -147,13 +163,13 @@ def export(res, path, crops_dir=None):
     rows = [
         # (label, calc formula/value, printed value, compare?)
         ('Số dư đầu kỳ', rec.opening_balance, None, False),
-        ('Tổng tiền rút', f"=SUM('{TX_SHEET}'!G2:G{last})", rec.total_debit_printed, True),
-        ('Tổng tiền gửi', f"=SUM('{TX_SHEET}'!H2:H{last})", rec.total_credit_printed, True),
+        ('Tổng tiền rút', f"=SUM('{TX_SHEET}'!{LD}2:{LD}{last})", rec.total_debit_printed, True),
+        ('Tổng tiền gửi', f"=SUM('{TX_SHEET}'!{LC}2:{LC}{last})", rec.total_credit_printed, True),
         ('Số dư cuối kỳ = đầu kỳ + Σgửi − Σrút', '=C12+C14-C13', rec.closing_printed, True),
-        ('Số dư ở giao dịch cuối', f"='{TX_SHEET}'!I{last}", rec.closing_printed, True),
-        ('Số dòng lệch công thức số dư', f"=COUNTIF('{TX_SHEET}'!J2:J{last},\"✗\")", 0, True),
+        ('Số dư ở giao dịch cuối', f"='{TX_SHEET}'!{LB}{last}", rec.closing_printed, True),
+        ('Số dòng lệch công thức số dư', f"=COUNTIF('{TX_SHEET}'!{L_CHK}2:{L_CHK}{last},\"✗\")", 0, True),
         ('Số giao dịch trích xuất', f"=COUNT('{TX_SHEET}'!A2:A{last})", None, False),
-        ('Số giao dịch cần kiểm tra', f"=COUNTIF('{TX_SHEET}'!K2:K{last},\"Cần kiểm tra\")", None, False),
+        ('Số giao dịch cần kiểm tra', f"=COUNTIF('{TX_SHEET}'!{L_STATUS}2:{L_STATUS}{last},\"Cần kiểm tra\")", None, False),
     ]
     for k, (label, calc, printed, compare) in enumerate(rows, 12):
         rs.cell(row=k, column=2, value=label).font = _font()

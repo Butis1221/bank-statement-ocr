@@ -41,6 +41,7 @@ class Transaction(BaseModel):
     confidence: dict[str, float] = Field(default_factory=dict)
     cells: dict[str, CellBox] = Field(default_factory=dict)  # where each cell is on the page
     stt_printed: Optional[int] = None                        # STT as read on the page (may be None)
+    extra: dict[str, str] = Field(default_factory=dict)      # bank-specific columns (e.g. BIDV Mã GDV)
 
 
 class Check(BaseModel):
@@ -75,6 +76,7 @@ class StatementResult(BaseModel):
     transactions: list[Transaction] = Field(default_factory=list)
     reconciliation: Reconciliation = Field(default_factory=Reconciliation)
     timings: dict[str, float] = Field(default_factory=dict)
+    columns: list[tuple[str, str]] = Field(default_factory=list)  # Excel/UI columns, from the bank adapter
 
     @property
     def review_count(self) -> int:

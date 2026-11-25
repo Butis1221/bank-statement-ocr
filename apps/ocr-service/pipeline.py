@@ -109,7 +109,8 @@ class Pipeline:
         if 'scan' in page_kind.values():
             engine = engine or get_primary_engine(self.s)
         tess = get_tesseract(self.s)
-        reader = CellReader(engine, tess, self._page_image_loader(pages_dir)) if engine else None
+        # crops work for every page; re-reading cells needs an OCR engine (scanned pages only)
+        reader = CellReader(engine, tess, self._page_image_loader(pages_dir))
 
         # 3. bank adapter + header/footer
         first_text = ' '.join(b['text'] for b in page_boxes[1])
@@ -119,91 +120,105 @@ class Pipeline:
                                             default=None))
         footer = parse_footer(page_boxes[n_pages], adapter)
 
-        # 4. table reconstruction
-        self.progress('parse', 0.0, 'Khôi phục bảng')
-        rows, metas = [], {}
-        for pno in range(1, n_pages + 1):
-            r, m = parse_page(pno, page_boxes[pno], adapter, dpi, pno == 1)
-            metas[pno] = m
-            rows.extend(r)
-        if not rows:
-            raise ValueError('Không tìm thấy giao dịch nào trong file.')
+        if getattr(adapter, 'strategy', 'anchors') == 'ruled':
+            # text-layer PDF with a ruled grid: read the cells directly (no OCR, no guessing)
+            if 'scan' in page_kind.values():
+                raise ValueError(f'Sao kê {adapter.display_name} dạng scan chưa được hỗ trợ (mới hỗ trợ PDF có lớp văn bản).')
+            self.progress('parse', 0.0, 'Đọc bảng')
+            t0 = time.time()
+            parsed = adapter.parse_ruled(pdf_path, password)
+            header, footer = parsed['header'], parsed['footer']
+            txs = self._from_records(parsed['records'], dpi)
+            if not txs:
+                raise ValueError('Không tìm thấy giao dịch nào trong file.')
+            metas = {}
+            timings['fields'] = round(time.time() - t0, 1)
+        else:
+            # 4. table reconstruction
+            self.progress('parse', 0.0, 'Khôi phục bảng')
+            rows, metas = [], {}
+            for pno in range(1, n_pages + 1):
+                r, m = parse_page(pno, page_boxes[pno], adapter, dpi, pno == 1)
+                metas[pno] = m
+                rows.extend(r)
+            if not rows:
+                raise ValueError('Không tìm thấy giao dịch nào trong file.')
 
-        # 5. build first-pass transactions (+ second pass on text fields of scanned rows)
-        self.progress('fields', 0.0, 'Đọc lại các trường yếu')
-        t0 = time.time()
+            # 5. build first-pass transactions (+ second pass on text fields of scanned rows)
+            self.progress('fields', 0.0, 'Đọc lại các trường yếu')
+            t0 = time.time()
 
-        def build(i):
-            r = rows[i]
-            m = metas[r['page']]
-            scan = page_kind[r['page']] == 'scan'
-            boxes = cell_boxes(r, m, adapter)
-            t = Transaction(stt=i + 1, page=r['page'])
-            t.cells = {k: CellBox(page=r['page'], x0=v[0], y0=v[1], x1=v[2], y1=v[3]) for k, v in boxes.items()
-                       if k in ('booking_date', 'value_date', 'time', 'txn_id', 'description', 'debit', 'credit', 'balance')}
-            # dates
-            dates = [d for d in r['dates'] if _date(d)]
-            if len(dates) < 2 and scan:
-                for reading in reader.dates(r['page'], boxes['dates']):
-                    reading = [d for d in reading if _date(d)]
-                    if len(reading) >= 2:
-                        dates = reading[:2]
-                        t.notes.append('Ngày GD/HL lấy từ lần đọc 2.')
-                        break
-            if len(dates) == 1:
-                # keep the readable one in its own column
-                first_valid = r['dates'] and _date(r['dates'][0])
-                dates = [dates[0], None] if first_valid else [None, dates[0]]
-            t.booking_date = _date(dates[0]) if dates else None
-            t.value_date = _date(dates[1]) if len(dates) > 1 else None
-            t.booking_time = r['time']
-            # txn id
-            txn = _clean_txn(lines_text(r['txn']).replace(' ', ''))
-            t.confidence['txn_id'] = min((b['score'] for b in r['txn']), default=0.0)
-            if not txn and scan:
-                prim, tes = reader.txn_id(r['page'], boxes['txn_id'])
-                txn = _clean_txn(prim.replace(' ', '')) or _clean_txn(tes)
-                t.confidence['txn_id'] = 0.5
-                t.notes.append('Số GD lấy từ lần đọc 2.')
-            t.txn_id = txn
-            # description
-            prim = lines_text(r['desc'])
-            if not prim and scan:
-                prim = reader.text(r['page'], boxes['description'])
-            desc = prim
-            if scan and self.s.fuse_descriptions:
-                desc = fuse(prim, clean_tesseract(reader.description_tesseract(r['page'], boxes['description'])))
-            t.description = desc
-            t.confidence['description'] = min((b['score'] for b in r['desc']), default=0.0)
-            # amounts (first pass only; resolution happens in the validator)
-            deb = [a for a in r['amt'] if a['side'] == 'debit']
-            cre = [a for a in r['amt'] if a['side'] == 'credit']
-            pick = lambda L: max(L, key=lambda a: (a['fmt_ok'], a['score'])) if L else None
-            d_, c_ = pick(deb), pick(cre)
-            bal_ok = [b for b in r['bal'] if b['fmt_ok'] and b['val'] >= 1000]
-            b_ = max(bal_ok, key=lambda b: (len(b['raw']), b['score'])) if bal_ok else None
-            t.ocr_raw = {
-                'debit': d_['val'] if d_ and d_['fmt_ok'] else None,
-                'credit': c_['val'] if c_ and c_['fmt_ok'] else None,
-                'balance': b_['val'] if b_ else None,
-                'debit_text': d_['raw'] if d_ else None, 'credit_text': c_['raw'] if c_ else None,
-                'balance_text': ' | '.join(b['raw'] for b in r['bal']) or None,
-            }
-            # STT as printed
-            stt = int(r['stt']) if r['stt'] and r['stt'].isdigit() else None
-            if stt != i + 1 and scan:
-                alt = reader.stt(r['page'], boxes['stt'])
-                if alt.isdigit():
-                    stt = int(alt) if int(alt) == i + 1 or stt is None else stt
-            t.stt_printed = stt
-            return t
+            def build(i):
+                r = rows[i]
+                m = metas[r['page']]
+                scan = page_kind[r['page']] == 'scan'
+                boxes = cell_boxes(r, m, adapter)
+                t = Transaction(stt=i + 1, page=r['page'])
+                t.cells = {k: CellBox(page=r['page'], x0=v[0], y0=v[1], x1=v[2], y1=v[3]) for k, v in boxes.items()
+                           if k in ('booking_date', 'value_date', 'time', 'txn_id', 'description', 'debit', 'credit', 'balance')}
+                # dates
+                dates = [d for d in r['dates'] if _date(d)]
+                if len(dates) < 2 and scan:
+                    for reading in reader.dates(r['page'], boxes['dates']):
+                        reading = [d for d in reading if _date(d)]
+                        if len(reading) >= 2:
+                            dates = reading[:2]
+                            t.notes.append('Ngày GD/HL lấy từ lần đọc 2.')
+                            break
+                if len(dates) == 1:
+                    # keep the readable one in its own column
+                    first_valid = r['dates'] and _date(r['dates'][0])
+                    dates = [dates[0], None] if first_valid else [None, dates[0]]
+                t.booking_date = _date(dates[0]) if dates else None
+                t.value_date = _date(dates[1]) if len(dates) > 1 else None
+                t.booking_time = r['time']
+                # txn id
+                txn = _clean_txn(lines_text(r['txn']).replace(' ', ''))
+                t.confidence['txn_id'] = min((b['score'] for b in r['txn']), default=0.0)
+                if not txn and scan:
+                    prim, tes = reader.txn_id(r['page'], boxes['txn_id'])
+                    txn = _clean_txn(prim.replace(' ', '')) or _clean_txn(tes)
+                    t.confidence['txn_id'] = 0.5
+                    t.notes.append('Số GD lấy từ lần đọc 2.')
+                t.txn_id = txn
+                # description
+                prim = lines_text(r['desc'])
+                if not prim and scan:
+                    prim = reader.text(r['page'], boxes['description'])
+                desc = prim
+                if scan and self.s.fuse_descriptions:
+                    desc = fuse(prim, clean_tesseract(reader.description_tesseract(r['page'], boxes['description'])))
+                t.description = desc
+                t.confidence['description'] = min((b['score'] for b in r['desc']), default=0.0)
+                # amounts (first pass only; resolution happens in the validator)
+                deb = [a for a in r['amt'] if a['side'] == 'debit']
+                cre = [a for a in r['amt'] if a['side'] == 'credit']
+                pick = lambda L: max(L, key=lambda a: (a['fmt_ok'], a['score'])) if L else None
+                d_, c_ = pick(deb), pick(cre)
+                bal_ok = [b for b in r['bal'] if b['fmt_ok'] and b['val'] >= 1000]
+                b_ = max(bal_ok, key=lambda b: (len(b['raw']), b['score'])) if bal_ok else None
+                t.ocr_raw = {
+                    'debit': d_['val'] if d_ and d_['fmt_ok'] else None,
+                    'credit': c_['val'] if c_ and c_['fmt_ok'] else None,
+                    'balance': b_['val'] if b_ else None,
+                    'debit_text': d_['raw'] if d_ else None, 'credit_text': c_['raw'] if c_ else None,
+                    'balance_text': ' | '.join(b['raw'] for b in r['bal']) or None,
+                }
+                # STT as printed
+                stt = int(r['stt']) if r['stt'] and r['stt'].isdigit() else None
+                if stt != i + 1 and scan:
+                    alt = reader.stt(r['page'], boxes['stt'])
+                    if alt.isdigit():
+                        stt = int(alt) if int(alt) == i + 1 or stt is None else stt
+                t.stt_printed = stt
+                return t
 
-        with ThreadPoolExecutor(max_workers=max(1, self.s.workers)) as ex:
-            txs = list(ex.map(build, range(len(rows))))
-        lex = build_lexicon(t.description for t in txs)
-        for t in txs:
-            t.description = lexicon_fix(t.description, lex)
-        timings['fields'] = round(time.time() - t0, 1)
+            with ThreadPoolExecutor(max_workers=max(1, self.s.workers)) as ex:
+                txs = list(ex.map(build, range(len(rows))))
+            lex = build_lexicon(t.description for t in txs)
+            for t in txs:
+                t.description = lexicon_fix(t.description, lex)
+            timings['fields'] = round(time.time() - t0, 1)
 
         # 6. financial validation
         self.progress('validate', 0.0, 'Kiểm tra số dư')
@@ -214,7 +229,7 @@ class Pipeline:
         cache = {}
 
         def candidates(i, col):
-            if reader is None or page_kind[txs[i].page] != 'scan':
+            if engine is None or page_kind[txs[i].page] != 'scan':
                 return {}
             key = (i, col)
             if key not in cache:
@@ -251,7 +266,7 @@ class Pipeline:
                         self._save_crop(reader, cb, crops_dir / f'{t.stt}_{cell}.png')
             for key in ('totals_label_box', 'ending_label_box'):
                 lb = footer.get(key)
-                if lb:
+                if lb and metas:
                     cb = CellBox(page=n_pages, x0=int(lb['x0']), y0=int(lb['yc'] - 90), x1=int(metas[n_pages]['bal_right'] + 60), y1=int(lb['yc'] + 40))
                     self._save_crop(reader, cb, crops_dir / f'footer_{key.split("_")[0]}.png')
 
@@ -271,9 +286,36 @@ class Pipeline:
             transactions=txs,
             reconciliation=rec,
             timings={**timings, 'total': round(time.time() - t_start, 1)},
+            columns=list(adapter.export_columns),
         )
         self.progress('done', 1.0, 'Hoàn tất')
         return res
+
+    @staticmethod
+    def _from_records(records, dpi):
+        """Records read directly from a ruled text-layer table -> Transactions."""
+        k = dpi / 72.0
+        txs = []
+        for i, rec in enumerate(records):
+            t = Transaction(stt=i + 1, page=rec['page'])
+            t.booking_date = _date(rec['booking_date'])
+            t.value_date = _date(rec['value_date'])
+            t.booking_time = rec['time']
+            t.txn_id = rec['txn_id']
+            t.description = rec['description']
+            t.extra = rec.get('extra', {})
+            t.stt_printed = rec.get('stt_printed')
+            ok = rec.get('amount_ok', {})
+            t.ocr_raw = {c: (rec[c] if ok.get(c, True) else None) for c in ('debit', 'credit', 'balance')}
+            t.ocr_raw.update({f'{c}_text': rec.get('raw', {}).get(c) for c in ('debit', 'credit', 'balance')})
+            bad = [c for c in ('debit', 'credit', 'balance') if not ok.get(c, True)]
+            if bad:
+                t.notes.append('Số tiền có phần lẻ hoặc sai định dạng: ' + ', '.join(f'{c}="{rec["raw"][c]}"' for c in bad))
+            t.confidence = {'txn_id': 1.0, 'description': 1.0}
+            t.cells = {name: CellBox(page=rec['page'], x0=int(b[0] * k), y0=int(b[1] * k), x1=int(b[2] * k), y1=int(b[3] * k))
+                       for name, b in rec.get('bboxes', {}).items()}
+            txs.append(t)
+        return txs
 
     @staticmethod
     def _save_crop(reader, cb, path, pad=10):
