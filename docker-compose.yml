@@ -1,19 +1,76 @@
+# Local deployment: app + Postgres (templates). Optional public tunnel.
+#
+#   cp .env.example .env          # then set APP_PASSWORD (required before going public)
+#   docker compose up -d --build                    # http://localhost:8000
+#   docker compose --profile public up -d           # + Cloudflare quick tunnel (public https URL)
+#   docker compose logs tunnel | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com'
+#
+# Named Cloudflare tunnel (stable URL on your own domain): set CLOUDFLARE_TUNNEL_TOKEN in .env
+#   docker compose --profile public-named up -d
+
 services:
   ocr-service:
     build:
       context: ./apps/ocr-service
       args:
-        WITH_PADDLE: "0"        # "1" to add PaddleOCR PP-OCRv6 (larger image, downloads models on first run)
+        WITH_PADDLE: ${WITH_PADDLE:-0}      # 1 = add PaddleOCR PP-OCRv6 (bigger image, downloads models)
     ports:
-      - "8000:8000"
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8000}:8000"
     environment:
-      OCR_ENGINE: auto          # auto | paddle | rapid
-      JOB_TTL_HOURS: "24"       # statements are personal financial data: auto-delete
-      OCR_WORKERS: "3"
-      MAX_UPLOAD_MB: "50"
+      DATABASE_URL: ${DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD:-app-local-only}@db:5432/app}
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      OCR_ENGINE: ${OCR_ENGINE:-auto}
+      JOB_TTL_HOURS: ${JOB_TTL_HOURS:-24}
+      OCR_WORKERS: ${OCR_WORKERS:-3}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
     volumes:
-      - ocr-data:/data
+      - jobs:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app-local-only}
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data     # templates survive restarts / rebuilds
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped                 # not published on the host: only the app can reach it
+
+  # Quick tunnel: free, no account, random https://<words>.trycloudflare.com URL (changes on restart).
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://ocr-service:8000
+    depends_on:
+      ocr-service:
+        condition: service_healthy
+    profiles: ["public"]
+    restart: unless-stopped
+
+  # Named tunnel: stable hostname on your Cloudflare domain (token from Zero Trust → Tunnels).
+  tunnel-named:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-missing}
+    depends_on:
+      ocr-service:
+        condition: service_healthy
+    profiles: ["public-named"]
     restart: unless-stopped
 
 volumes:
-  ocr-data:
+  jobs:
+  pgdata:

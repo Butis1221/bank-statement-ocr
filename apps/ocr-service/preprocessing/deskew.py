@@ -19,7 +19,8 @@ def estimate_skew(gray, max_angle=3.0):
     if lines is None:
         return 0.0
     angles, weights = [], []
-    for x1, y1, x2, y2 in lines[:, 0]:
+    # OpenCV 4 returns (N, 1, 4), OpenCV 5 returns (N, 4): normalise
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
         dy, dx = (y2 - y1), (x2 - x1)
         if dy == 0:
             continue

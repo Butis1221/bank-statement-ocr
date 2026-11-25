@@ -17,6 +17,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'JOBS', tmp_path / 'jobs')
     (tmp_path / 'jobs').mkdir()
     monkeypatch.setattr(main, '_store', TemplateStore(None, str(tmp_path / 't.db')))
+    monkeypatch.setattr(main.settings, 'app_password', '')    # independent of the machine's .env
     return TestClient(main.app)
 
 
@@ -135,3 +136,13 @@ def test_corrections_and_template_edit(client, statement):
     assert client.get(f'/api/templates/{tid}').status_code == 404
     assert client.get('/api/jobs/../../etc').status_code == 404
     assert client.delete(f'/api/jobs/{job["id"]}').status_code == 200
+
+
+def test_app_password(client, monkeypatch):
+    monkeypatch.setattr(main.settings, 'app_password', 's3cret')
+    assert client.get('/health').status_code == 200                       # health stays open for probes
+    assert client.get('/').status_code == 401
+    assert client.get('/api/templates').status_code == 401
+    assert client.get('/', auth=('admin', 'wrong')).status_code == 401
+    assert client.get('/', auth=('admin', 's3cret')).status_code == 200
+    assert client.get('/api/templates', auth=('anyone', 's3cret')).status_code == 200

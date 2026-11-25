@@ -5,3 +5,6 @@ data/
 *.xlsx
 tests/fixtures/*.pdf
 !tests/fixtures/.gitkeep
+.env
+.venv/
+*.log
