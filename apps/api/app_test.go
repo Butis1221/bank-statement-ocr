@@ -769,8 +769,10 @@ func TestHistorySurvivesLostFilesAndExpires(t *testing.T) {
 	lost := post("mat.pdf")
 	g.store.finish(lost)
 	_ = os.RemoveAll(filepath.Join(g.app.jobsDir(), lost))
-	resp, _ = g.do(c, "GET", "/api/jobs/"+lost+"/result", nil)
-	want(t, resp.StatusCode == 409, "unsaved result: %d", resp.StatusCode)
+	resp, out = g.do(c, "GET", "/api/jobs/"+lost+"/result", nil)
+	want(t, resp.StatusCode == 410 && strings.Contains(out, "không còn được lưu"), "unsaved result: %d %s", resp.StatusCode, out)
+	resp, _ = g.do(c, "GET", "/api/jobs/"+lost+"/output", nil)
+	want(t, resp.StatusCode == 410, "unsaved output: %d", resp.StatusCode)
 }
 
 func TestHistoryPaging(t *testing.T) {

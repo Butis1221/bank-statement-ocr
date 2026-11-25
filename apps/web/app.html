@@ -151,6 +151,18 @@
   </section>
 </main>
 
+<dialog id="confirmDlg" class="confirm" aria-labelledby="cfTitle" aria-describedby="cfBody">
+  <form method="dialog">
+    <h2 id="cfTitle"></h2>
+    <p id="cfBody"></p>
+    <p id="cfItem" class="cf-item"></p>
+    <div class="cf-actions">
+      <button value="cancel" class="ghost" id="cfCancel">Huỷ</button>
+      <button value="ok" class="danger" id="cfOk">Xoá</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="pageview">
   <div class="pv-head"><b id="pv-title"></b><button class="ghost" onclick="pageview.close()">Đóng</button></div>
   <div class="pv-body"><div id="pv-wrap"><img id="pv-img" alt="Trang gốc"><div id="pv-box"></div></div></div>

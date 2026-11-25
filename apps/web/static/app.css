@@ -132,6 +132,24 @@ table.list tr:last-child td { border-bottom: 0; }
 #tplForm > .row { margin-top: 14px; }
 #tplInfo { margin: 4px 0; }
 
+/* ---- confirmation dialog ---- */
+dialog.confirm { width: min(440px, calc(100vw - 32px)); height: fit-content; max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--ink); border-top: 4px solid #c93a25;
+  box-shadow: 10px 10px 0 rgba(15, 19, 17, .18); }
+dialog.confirm[open] { animation: dlgin .16s ease-out; }
+@keyframes dlgin { from { transform: translateY(8px); } }
+dialog.confirm form { padding: 22px 22px 18px; }
+dialog.confirm h2 { font-size: 18px; margin: 0 0 8px; }
+dialog.confirm p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.cf-item { margin-top: 14px !important; padding: 9px 12px; color: var(--ink) !important; font: 500 13px/1.4 var(--mono) !important;
+  background: #f3f4ef; border-left: 3px solid var(--line-2); overflow-wrap: anywhere; }
+.cf-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+button.danger { background: #c93a25; border-color: #c93a25; color: #fff; }
+button.danger:hover { background: #a82d1b; border-color: #a82d1b; color: #fff; }
+.joblist a { position: relative; }
+.joblist.full a { grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) 124px 148px 58px; }
+.icon-del { justify-self: end; }
+.icon-del:hover { border-color: #c93a25 !important; color: #c93a25 !important; }
+
 /* ---- page viewer ---- */
 dialog { width: min(1100px, 95vw); height: 92vh; padding: 0; border: 1px solid var(--ink); border-radius: var(--r); }
 dialog::backdrop { background: rgba(15, 19, 17, .6); }
@@ -213,6 +231,8 @@ dialog::backdrop { background: rgba(15, 19, 17, .6); }
   .jdate { grid-column: 1; grid-row: 3; text-align: left; }
   .joblist .chip { grid-column: 2; grid-row: 1; }
   .histbar input { max-width: none; }
+  .joblist.full a { grid-template-columns: minmax(0, 1fr) auto; }
+  .joblist.full .icon-del { grid-column: 2; grid-row: 3; }
   .drop { padding: 16px 14px; }
   .row.end { justify-content: flex-start; }
   .jobhead { flex-direction: column; }

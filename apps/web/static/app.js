@@ -72,6 +72,43 @@ function fancySelect(sel) {
 }
 fancySelect($('tplSelect'));
 
+// ------------------------------------------------------------------ confirmation dialog (every delete asks first)
+// askConfirm({title, body, item, ok}) -> Promise<boolean>. Esc, the Huỷ button or a click outside cancel;
+// focus starts on Huỷ so Enter never deletes by accident.
+function askConfirm({ title, body, item = '', ok = 'Xoá' }) {
+  const dlg = $('confirmDlg');
+  $('cfTitle').textContent = title; $('cfBody').textContent = body;
+  $('cfItem').textContent = item; $('cfItem').hidden = !item;
+  $('cfOk').textContent = ok;
+  dlg.returnValue = 'cancel';
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
+    dlg.showModal();
+    $('cfCancel').focus();
+  });
+}
+$('confirmDlg').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close('cancel'); });
+
+async function deleteJobConfirmed(id, name) {
+  const yes = await askConfirm({
+    title: 'Xoá tệp này khỏi lịch sử?',
+    body: 'Kết quả, các ô bạn đã sửa và ảnh trang của tệp sẽ bị xoá khỏi máy chủ. Không khôi phục được. File output bạn đã tải về máy không bị ảnh hưởng.',
+    item: name, ok: 'Xoá tệp',
+  });
+  if (!yes) return false;
+  try { await api(`api/jobs/${id}`, { method: 'DELETE' }); } catch (err) { toast(err.message, 'err'); return false; }
+  if (id === jobId) { jobId = null; $('job').hidden = true; history.replaceState(null, '', location.pathname); }
+  toast('Đã xoá tệp khỏi lịch sử.');
+  loadJobs();
+  if (!$('tab-history').hidden) loadHistory(true);
+  return true;
+}
+window.deleteJobRow = (e, id) => {
+  e.preventDefault(); e.stopPropagation();
+  const it = hist.items.find((j) => j.id === id);
+  deleteJobConfirmed(id, it ? it.filename : '');
+};
+
 // ------------------------------------------------------------------ tabs
 document.querySelectorAll('.tab').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
 function showTab(name) {
@@ -163,8 +200,15 @@ window.editTemplate = async (id) => {
 };
 
 window.deleteTemplate = async (id, name) => {
-  if (!confirm(`Xoá template “${name}”?`)) return;
-  await api(`api/templates/${id}`, { method: 'DELETE' });
+  const yes = await askConfirm({
+    title: 'Xoá template này?',
+    body: 'Template sẽ không còn trong danh sách chọn khi chuyển đổi. Các tệp đã chuyển đổi bằng template này vẫn giữ nguyên kết quả.',
+    item: name, ok: 'Xoá template',
+  });
+  if (!yes) return;
+  try { await api(`api/templates/${id}`, { method: 'DELETE' }); } catch (err) { return toast(err.message, 'err'); }
+  if (editing === id) resetTemplateForm();
+  toast('Đã xoá template.');
   loadTemplates();
 };
 
@@ -277,7 +321,7 @@ function jobChip(j) {
   if (j.state === 'error') return ['err', 'Lỗi'];
   return j.review_cells ? ['warn', `Cần kiểm tra ${j.review_cells} ô`] : ['ok', 'Xong'];
 }
-function jobRow(j) {
+function jobRow(j, withDelete) {
   const [cls, label] = jobChip(j);
   const meta = [j.bank, j.account_no && `TK ${j.account_no}`, j.period_from && `${fdate(j.period_from)} – ${fdate(j.period_to)}`,
     j.transactions != null && `${j.transactions} giao dịch`, j.template && `Template: ${j.template}`,
@@ -286,7 +330,9 @@ function jobRow(j) {
     <span class="jname" title="${esc(j.filename || '')}">${esc(j.filename || 'Sao kê')}</span>
     <span class="jmeta muted small" title="${esc(meta)}">${esc(meta)}</span>
     <span class="jdate muted small">${esc(fmtWhen(j.created_at))}</span>
-    <span class="chip ${cls}">${esc(label)}</span></a></li>`;
+    <span class="chip ${cls}">${esc(label)}</span>
+    ${withDelete ? `<button type="button" class="ghost sm icon-del" title="Xoá tệp này" aria-label="Xoá ${esc(j.filename || 'tệp')}"
+      onclick="deleteJobRow(event, '${j.id}')">Xoá</button>` : ''}</a></li>`;
 }
 const isActive = (j) => j.state === 'queued' || j.state === 'running';
 const keepText = () => (LIMITS.history_days > 0 ? `${LIMITS.history_days} ngày` : 'cho đến khi bạn xoá');
@@ -299,7 +345,7 @@ async function loadJobs() {
   LIMITS = { ...LIMITS, ...data };
   if (!$('pdfFile').files[0]) showFile();
   $('jobsBox').hidden = data.jobs.length === 0;
-  $('jobList').innerHTML = data.jobs.map(jobRow).join('');
+  $('jobList').innerHTML = data.jobs.map((j) => jobRow(j)).join('');
   if (!$('tab-history').hidden) loadHistory(true, true);
   if (data.jobs.some(isActive)) jobsTimer = setTimeout(loadJobs, 3000);
 }
@@ -318,7 +364,7 @@ async function loadHistory(reset, quiet) {
   LIMITS = { ...LIMITS, ...data };
   hist.items = reset ? data.jobs : hist.items.concat(data.jobs);
   hist.more = data.has_more;
-  $('histList').innerHTML = hist.items.map(jobRow).join('');
+  $('histList').innerHTML = hist.items.map((j) => jobRow(j, !isActive(j))).join('');
   $('histList').hidden = hist.items.length === 0;
   $('histMore').hidden = !hist.more;
   $('histCount').textContent = hist.items.length ? `${hist.items.length}${hist.more ? '+' : ''} tệp` : '';
@@ -372,7 +418,9 @@ async function poll() {
     loadJobs();
     return loadJob().catch((err) => {
       if (id !== jobId) return;
-      $('jobMeta').textContent = ''; toast(`Không mở lại được kết quả: ${err.message}`, 'err');
+      $('imgNote').hidden = true;
+      $('progress').hidden = false; $('progress').classList.add('err'); $('pbar').style.width = '100%';
+      $('pmsg').textContent = `Không mở lại được kết quả. ${err.message}`;
     });
   }
   if (st.state === 'error') {
@@ -511,13 +559,7 @@ window.confirmCell = async (stt, cell) => {
   if (next) next.focus(); else toast('Đã kiểm tra hết các ô.');
 };
 
-$('del').onclick = async () => {
-  if (!confirm('Xoá kết quả và ảnh trang của tệp này khỏi máy chủ?')) return;
-  try { await api(`api/jobs/${jobId}`, { method: 'DELETE' }); } catch (err) { return toast(err.message, 'err'); }
-  jobId = null; $('job').hidden = true; history.replaceState(null, '', location.pathname);
-  toast('Đã xoá dữ liệu của tệp.');
-  loadJobs();
-};
+$('del').onclick = () => deleteJobConfirmed(jobId, $('jobTitle').textContent);
 
 // ------------------------------------------------------------------ init
 fetch('auth/status').then((r) => r.json()).then((s) => {

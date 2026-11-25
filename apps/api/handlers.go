@@ -403,6 +403,17 @@ func (a *App) jobJSON(r *http.Request, j *Job) map[string]any {
 	return out
 }
 
+// notReady: the job is still running, or it finished but its result can no longer be rebuilt
+// (processed before results were saved to the history, or deleted from it).
+func notReady(w http.ResponseWriter, j *Job) {
+	if j.State == "done" {
+		fail(w, http.StatusGone, "Kết quả của tệp này không còn được lưu (tệp được xử lý trước khi có mục Lịch sử). "+
+			"Hãy xoá mục này và tải sao kê lên lại.")
+		return
+	}
+	fail(w, http.StatusConflict, "Tệp chưa xử lý xong")
+}
+
 // ensureJobFile makes sure a finished job's file is on disk, rebuilding it from the saved result
 // when the files are gone (server restart on a host without a persistent disk, or expiry).
 func (a *App) ensureJobFile(r *http.Request, j *Job, path string) bool {
@@ -512,7 +523,7 @@ func (a *App) jobFile(name string) http.HandlerFunc {
 			return
 		}
 		if !a.ensureJobFile(r, j, filepath.Join(dir, name)) || !serveJobFile(w, r, filepath.Join(dir, name), "no-store") {
-			fail(w, http.StatusConflict, "Job chưa xong")
+			notReady(w, j)
 		}
 	}
 }
@@ -534,7 +545,7 @@ func (a *App) jobOutput(w http.ResponseWriter, r *http.Request) {
 	}
 	path := filepath.Join(dir, "output."+tpl.Format)
 	if st, err := os.Stat(path); err != nil || st.IsDir() {
-		fail(w, http.StatusConflict, "Job chưa xong")
+		notReady(w, j)
 		return
 	}
 	stem := strings.TrimSuffix(filepath.Base(j.Filename), filepath.Ext(j.Filename))
