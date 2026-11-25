@@ -22,13 +22,20 @@ class Settings:
     fuse_descriptions: bool = field(default_factory=lambda: _env('FUSE_DESCRIPTIONS', '1') == '1')
     workers: int = field(default_factory=lambda: int(_env('OCR_WORKERS', '3')))
     data_dir: Path = field(default_factory=lambda: Path(_env('DATA_DIR', './data')))
-    # uploaded statements contain personal financial data: delete jobs after this many hours
-    job_ttl_hours: float = field(default_factory=lambda: float(_env('JOB_TTL_HOURS', '24')))
-    max_upload_mb: int = field(default_factory=lambda: int(_env('MAX_UPLOAD_MB', '50')))
-    # templates: Postgres URL (Supabase "Session pooler" connection string); empty -> local SQLite
+    # the job queue (table `jobs`, created by the Go API). Empty -> no queue workers (tests, CLI)
     database_url: str = field(default_factory=lambda: _env('DATABASE_URL', ''))
-    # optional HTTP Basic password for the whole app (user "admin"); empty -> no password
-    app_password: str = field(default_factory=lambda: _env('APP_PASSWORD', ''))
+    # statements processed at the same time in this process (each one uses OCR_WORKERS threads)
+    ocr_jobs: int = field(default_factory=lambda: int(_env('OCR_JOBS', '1')))
+    # RapidOCR shrinks a page to this many pixels (longest side) before text detection: lower = less
+    # memory (2000: ~1 GB per A4 page at 300 DPI, 1280: ~0.6 GB), too low misses small print
+    ocr_max_side: int = field(default_factory=lambda: int(_env('OCR_MAX_SIDE', '2000')))
+    # a job whose process (and its Tesseract children) uses more memory than this is stopped and fails
+    # with a clear message instead of the server running out of memory. 0 = no limit.
+    ocr_max_rss_mb: int = field(default_factory=lambda: int(_env('OCR_MAX_RSS_MB', '0')))
+    # a job running longer than this (seconds) is stopped. 0 = no limit.
+    ocr_job_timeout: int = field(default_factory=lambda: int(_env('OCR_JOB_TIMEOUT', '3600')))
+    # shared secret for /internal/* (sent by the Go API in X-Internal-Token); empty -> not checked
+    internal_token: str = field(default_factory=lambda: _env('INTERNAL_TOKEN', ''))
 
 
 settings = Settings()

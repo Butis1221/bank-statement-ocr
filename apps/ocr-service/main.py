@@ -1,351 +1,291 @@
-"""Web app: statement PDF -> output in a saved template (same layout every time).
+"""OCR worker: takes statements from the job queue and turns them into the output workbook.
 
-Jobs (uploaded statements) live on local disk and are deleted after JOB_TTL_HOURS.
-Templates (layout + column mapping, no example data) live in Postgres (DATABASE_URL,
-e.g. Supabase) so they survive restarts of free hosting; SQLite when not configured.
+This service is internal. The public backend is the Go API (apps/api): pages, sign-in, templates,
+uploads, job status. It hands work over in two ways:
+
+* the queue (Postgres table `jobs`): the API writes DATA_DIR/jobs/<id>/input.pdf + template.json
+  (+ template.bin) and a queued row; a worker here claims the row and runs the pipeline in a child
+  process (jobrunner.py), which writes result.json, preview.json, output.<fmt>, crops/ and pages/
+  back into the same directory;
+* a few short HTTP calls (/internal/...): reading an example workbook, building the stored template,
+  applying a user's corrections. They need the Excel libraries and the validators, not the OCR.
+
+Every job runs in its own process, watched for memory (OCR_MAX_RSS_MB) and time (OCR_JOB_TIMEOUT):
+a statement too big for the server fails with a clear message instead of taking the service down.
+This process never loads OpenCV / ONNX Runtime, so it stays small.
+
+More throughput: OCR_JOBS (jobs at the same time in this process) or more containers.
 """
 import base64
 import json
 import logging
-import re
-import secrets
-import shutil
+import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
 import time
 import traceback
-import uuid
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from config import settings
+from corrections import apply_corrections
 from exporters import template_io
-from models import StatementResult
-from pipeline import Pipeline, apply_corrections
-from storage import TemplateStore
+from jobfiles import SPLIT_HINT, job_lock, load_result, save_result, summary
+from jobqueue import JobCancelled, JobQueue
 
-log = logging.getLogger('ocr-service')
+log = logging.getLogger('ocr-worker')
 logging.basicConfig(level=logging.INFO)
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
 JOBS = settings.data_dir / 'jobs'
-JOBS.mkdir(parents=True, exist_ok=True)
-executor = ThreadPoolExecutor(max_workers=1)   # OCR is CPU-bound: one statement at a time
-_locks: dict[str, threading.Lock] = {}
-_store = None
-_store_error = None
+_workers: list[threading.Thread] = []
 
 
-def store() -> TemplateStore:
-    global _store, _store_error
-    if _store is None:
-        try:
-            _store = TemplateStore(settings.database_url, str(settings.data_dir / 'templates.db'))
-            _store_error = None
-        except Exception as e:
-            _store_error = str(e)
-            log.error('template store unavailable: %s', e)
-            raise HTTPException(503, f'Không kết nối được database template: {e}')
-    return _store
-
-
-app = FastAPI(title='Sao kê PDF → Excel theo template', version='0.2.0')
-app.mount('/static', StaticFiles(directory=HERE / 'review' / 'static'), name='static')
-
-
-@app.middleware('http')
-async def basic_auth(request: Request, call_next):
-    """Optional password for the whole app (APP_PASSWORD), user name: admin."""
-    if settings.app_password and request.url.path != '/health':
-        h = request.headers.get('authorization', '')
-        ok = False
-        if h.startswith('Basic '):
-            try:
-                user, _, pw = base64.b64decode(h[6:]).decode().partition(':')
-                ok = secrets.compare_digest(pw, settings.app_password)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response(status_code=401, headers={'WWW-Authenticate': 'Basic realm="pdf-to-excel"'})
-    return await call_next(request)
-
-
-# ------------------------------------------------------------------ jobs on disk
 def job_dir(job_id: str) -> Path:
-    if not re.fullmatch(r'[0-9a-f]{32}', job_id):
-        raise HTTPException(404, 'Job không tồn tại')
     d = JOBS / job_id
-    if not d.exists():
+    if not (len(job_id) == 32 and all(c in '0123456789abcdef' for c in job_id)) or not d.is_dir():
         raise HTTPException(404, 'Job không tồn tại')
     return d
 
 
-def read_status(d: Path) -> dict:
-    return json.loads((d / 'status.json').read_text())
-
-
-def write_status(d: Path, **kw):
-    p = d / 'status.json'
-    st = json.loads(p.read_text()) if p.exists() else {}
-    st.update(kw, updated_at=time.time())
-    tmp = d / 'status.json.tmp'
-    tmp.write_text(json.dumps(st, ensure_ascii=False, default=str))
-    tmp.replace(p)
-
-
-def load_result(d: Path) -> StatementResult:
-    return StatementResult.model_validate_json((d / 'result.json').read_text())
-
-
-def job_template(d: Path):
-    tpl = json.loads((d / 'template.json').read_text())
-    fb = (d / 'template.bin').read_bytes() if (d / 'template.bin').exists() else None
-    return tpl, fb
-
-
-def output_path(d: Path, tpl) -> Path:
-    return d / f'output.{tpl["format"]}'
-
-
-def save_result(d: Path, res: StatementResult):
-    (d / 'result.json').write_text(res.model_dump_json())
-    tpl, fb = job_template(d)
-    template_io.write_output(res, tpl, output_path(d, tpl), d / 'crops', fb)
-
-
-def summary(res: StatementResult) -> dict:
-    counts = {}
-    for t in res.transactions:
-        counts[t.status] = counts.get(t.status, 0) + 1
-    return {'bank': res.bank, 'pages': res.pages, 'source_type': res.source_type, 'engine': res.engine,
-            'transactions': len(res.transactions), 'status_counts': counts,
-            'review_cells': sum(len(t.review_cells) for t in res.transactions),
-            'checks': [c.model_dump() for c in res.reconciliation.checks], 'timings': res.timings}
-
-
-def run_job(job_id: str, password: str | None, bank: str | None):
-    d = JOBS / job_id
-    write_status(d, state='running', stage='start', progress=0.0)
-
-    def progress(stage, frac, msg=''):
-        write_status(d, stage=stage, progress=round(frac, 3), message=msg)
-
-    try:
-        res = Pipeline(settings, progress).run(d / 'input.pdf', d, password=password, bank=bank)
-        save_result(d, res)
-        (d / 'input.pdf').unlink(missing_ok=True)       # keep page images for review, not the original PDF
-        write_status(d, state='done', stage='done', progress=1.0, summary=summary(res))
-    except Exception as e:
-        log.error('job %s failed: %s', job_id, traceback.format_exc())
-        msg = str(e)
-        if 'password' in msg.lower() or 'incorrect' in msg.lower():
-            msg = 'PDF có mật khẩu: nhập mật khẩu rồi thử lại.'
-        write_status(d, state='error', error=msg)
-
-
-def cleanup_loop():
-    while True:
-        cutoff = time.time() - settings.job_ttl_hours * 3600
-        for d in JOBS.iterdir():
+# ------------------------------------------------------------------ one job in a watched child process
+def tree_rss_mb(pid: int) -> float:
+    """Resident memory (MB) of a process and all its descendants: /proc on Linux, `ps` elsewhere."""
+    if os.path.isdir('/proc/self/task'):
+        total, stack, seen = 0, [pid], set()
+        while stack:
+            p = stack.pop()
+            if p in seen:
+                continue
+            seen.add(p)
             try:
-                if d.is_dir() and read_status(d).get('created_at', 0) < cutoff:
-                    shutil.rmtree(d, ignore_errors=True)
-            except Exception:
+                with open(f'/proc/{p}/status') as f:
+                    for line in f:
+                        if line.startswith('VmRSS:'):
+                            total += int(line.split()[1])
+                            break
+                for tid in os.listdir(f'/proc/{p}/task'):
+                    try:
+                        with open(f'/proc/{p}/task/{tid}/children') as f:
+                            stack.extend(int(x) for x in f.read().split())
+                    except OSError:
+                        pass
+            except (OSError, ValueError):
                 pass
-        time.sleep(600)
+        return total / 1024
+    try:                                             # macOS / BSD (local development)
+        out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss='], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    kids, rss = {}, {}
+    for line in out.splitlines():
+        try:
+            p, pp, r = (int(x) for x in line.split())
+        except ValueError:
+            continue
+        kids.setdefault(pp, []).append(p)
+        rss[p] = r
+    total, stack = 0, [pid]
+    while stack:
+        p = stack.pop()
+        total += rss.get(p, 0)
+        stack.extend(kids.get(p, []))
+    return total / 1024
 
 
-threading.Thread(target=cleanup_loop, daemon=True).start()
+def run_isolated(cmd, payload: bytes, on_message, max_rss_mb=0, timeout=0, poll=0.2):
+    """Run `cmd` with `payload` on stdin; call on_message(dict) for every JSON line it prints.
 
+    The child and everything it starts (Tesseract) are killed together when their memory goes above
+    max_rss_mb, when `timeout` seconds pass, or when on_message raises (the job was cancelled).
+    Returns (returncode, reason, peak_mb, seconds); reason is None, 'memory', 'timeout' or 'cancelled'.
+    """
+    t0 = time.monotonic()
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HERE, start_new_session=True)
+    state = {'reason': None}
 
-# ------------------------------------------------------------------ templates
-def resolve_template(template_id: str | None):
-    if not template_id or template_id == 'default':
-        return dict(template_io.DEFAULT_TEMPLATE), None
-    got = store().get(template_id, with_file=True)
-    if not got:
-        raise HTTPException(404, 'Template không tồn tại')
-    return got
+    def kill(reason):
+        if state['reason'] is None:
+            state['reason'] = reason
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
+    def reader():
+        for line in proc.stdout:
+            line = line.strip()
+            if not line.startswith(b'{'):
+                continue
+            try:
+                on_message(json.loads(line))
+            except JobCancelled:
+                kill('cancelled')
+            except Exception:
+                log.exception('bad message from the job process')
 
-@app.get('/api/templates')
-def list_templates():
-    out = [{**{k: template_io.DEFAULT_TEMPLATE[k] for k in ('id', 'name', 'format', 'mapping')}, 'builtin': True}]
+    rd = threading.Thread(target=reader, daemon=True)
+    rd.start()
     try:
-        out += store().list()
-    except HTTPException as e:
-        return JSONResponse({'templates': out, 'error': e.detail})
-    return {'templates': out, 'storage': store().backend}
+        proc.stdin.write(payload)
+        proc.stdin.close()
+    except BrokenPipeError:
+        pass
+    peak = 0.0
+    while proc.poll() is None:
+        rss = tree_rss_mb(proc.pid)
+        peak = max(peak, rss)
+        if max_rss_mb and rss > max_rss_mb:
+            kill('memory')
+        elif timeout and time.monotonic() - t0 > timeout:
+            kill('timeout')
+        time.sleep(poll)
+    rd.join(timeout=5)
+    try:                                             # Tesseract children left behind by a crash
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    return proc.returncode, state['reason'], peak, time.monotonic() - t0
 
 
-@app.get('/api/templates/sources')
-def template_sources():
-    return template_io.SOURCES
+def failure_message(reason, returncode, peak_mb):
+    if reason == 'memory':
+        return (f'Tệp này cần nhiều bộ nhớ hơn máy chủ cho phép (đã dùng {peak_mb:.0f} MB, giới hạn '
+                f'{settings.ocr_max_rss_mb} MB). ' + SPLIT_HINT)
+    if reason == 'timeout':
+        return f'Xử lý quá {max(1, settings.ocr_job_timeout // 60)} phút nên đã dừng. ' + SPLIT_HINT
+    if returncode == -signal.SIGKILL:                # killed by the kernel: the server ran out of memory
+        return 'Máy chủ hết bộ nhớ khi xử lý tệp này. ' + SPLIT_HINT
+    return 'Không xử lý được tệp này. Nếu lặp lại, hãy báo cho quản trị viên kèm tên tệp.'
 
 
-@app.post('/api/templates/inspect')
+def run_claimed(q, job: dict):
+    job_id, d = job['id'], JOBS / job['id']
+    stop = threading.Event()
+    result = {}
+
+    def heartbeat():
+        while not stop.wait(15):
+            try:
+                q.heartbeat(job_id)
+            except Exception:
+                return
+
+    def on_message(m):
+        if 'progress' in m:
+            q.progress(job_id, *m['progress'])       # raises JobCancelled when the row is gone
+        elif 'summary' in m:
+            result['summary'] = m['summary']
+        elif 'error' in m:
+            result['error'] = m['error']
+
+    threading.Thread(target=heartbeat, daemon=True).start()
+    try:
+        if not (d / 'input.pdf').exists():
+            q.fail(job_id, 'Không tìm thấy tệp đã tải lên (có thể đã hết hạn). Hãy tải lên lại.')
+            return
+        payload = json.dumps({'dir': str(d), 'password': job.get('password'), 'bank': job.get('bank')}).encode()
+        rc, reason, peak, secs = run_isolated([sys.executable, '-m', 'jobrunner'], payload, on_message,
+                                              settings.ocr_max_rss_mb, settings.ocr_job_timeout)
+        log.info('job %s: exit %s%s, peak %.0f MB, %.1f s', job_id, rc, f' ({reason})' if reason else '', peak, secs)
+        if reason == 'cancelled':
+            return                                   # deleted by the user or taken back by the queue
+        if rc == 0 and 'summary' in result:
+            q.finish(job_id, {**result['summary'], 'worker': {'peak_rss_mb': round(peak), 'seconds': round(secs, 1)}})
+        elif d.exists():
+            q.fail(job_id, result.get('error') if reason is None and result.get('error') else failure_message(reason, rc, peak))
+    except JobCancelled:
+        log.info('job %s cancelled or taken back by the queue', job_id)
+    except Exception:
+        log.error('job %s failed: %s', job_id, traceback.format_exc())
+        try:
+            q.fail(job_id, 'Không xử lý được tệp này. Nếu lặp lại, hãy báo cho quản trị viên kèm tên tệp.')
+        except Exception:
+            log.error('could not record the failure of job %s', job_id)
+    finally:
+        stop.set()
+
+
+def worker_loop(n: int):
+    q = JobQueue(settings.database_url, f'{socket.gethostname()}-{n}')
+    log.info('worker %s waiting for jobs', q.worker)
+    idle = 0.5
+    while True:
+        try:
+            job = q.claim()
+        except Exception as e:                       # database restarting, table not created yet…
+            log.warning('queue not reachable: %s', e)
+            time.sleep(3)
+            continue
+        if not job:
+            time.sleep(idle)
+            idle = min(idle * 1.5, 2.0)              # back off a little while the queue is empty
+            continue
+        idle = 0.5
+        run_claimed(q, job)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if settings.database_url and not _workers:
+        JOBS.mkdir(parents=True, exist_ok=True)
+        for n in range(max(1, settings.ocr_jobs)):
+            t = threading.Thread(target=worker_loop, args=(n,), daemon=True, name=f'ocr-worker-{n}')
+            t.start()
+            _workers.append(t)
+    yield
+
+
+def internal_only(x_internal_token: str | None = Header(None)):
+    if settings.internal_token and x_internal_token != settings.internal_token:
+        raise HTTPException(403, 'Forbidden')
+
+
+app = FastAPI(title='OCR worker (internal)', version='0.3.0', lifespan=lifespan, docs_url=None, redoc_url=None,
+              openapi_url=None)
+
+
+# ------------------------------------------------------------------ internal API (called by the Go backend only)
+@app.get('/health')
+def health():
+    return {'ok': True, 'workers': sum(t.is_alive() for t in _workers), 'queue': bool(settings.database_url)}
+
+
+@app.get('/internal/meta', dependencies=[Depends(internal_only)])
+def meta():
+    d = template_io.DEFAULT_TEMPLATE
+    return {'sources': template_io.SOURCES,
+            'default_template': {**d, 'columns': [{'letter': l, 'header': h} for l, h in zip('ABCD', d['header_rows'][0])]}}
+
+
+@app.post('/internal/templates/inspect', dependencies=[Depends(internal_only)])
 async def inspect_template(file: UploadFile = File(...)):
     data = await file.read()
     try:
-        info = template_io.inspect(data, file.filename or 'x.xlsx')
+        return template_io.inspect(data, file.filename or 'x.xlsx')
     except Exception as e:
         raise HTTPException(400, f'Không đọc được file mẫu: {e}')
-    return info
 
 
-@app.post('/api/templates')
-async def create_template(file: UploadFile = File(...), name: str = Form(...), mapping: str = Form(...),
-                          constants: str = Form('{}'), header_row: int | None = Form(None)):
+@app.post('/internal/templates/prepare', dependencies=[Depends(internal_only)])
+async def prepare_template(file: UploadFile = File(...), name: str = Form(...), mapping: str = Form(...),
+                           constants: str = Form('{}'), header_row: int | None = Form(None)):
+    """What the API stores for a new template: layout + mapping, WITHOUT the example's data rows."""
     data = await file.read()
     try:
         stored, fb = template_io.prepare_template(data, file.filename or 'x.xlsx', json.loads(mapping),
                                                   json.loads(constants or '{}'), header_row=header_row)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    tid = store().create(name.strip() or file.filename, stored, fb, file.filename)
-    return {'id': tid}
-
-
-@app.get('/api/templates/{tid}')
-def get_template(tid: str):
-    if tid == 'default':
-        return {**template_io.DEFAULT_TEMPLATE, 'builtin': True,
-                'columns': [{'letter': l, 'header': h} for l, h in zip('ABCD', template_io.DEFAULT_TEMPLATE['header_rows'][0])]}
-    t = store().get(tid)
-    if not t:
-        raise HTTPException(404, 'Template không tồn tại')
-    return t
-
-
-class TemplateUpdate(BaseModel):
-    name: str | None = None
-    mapping: dict[str, str] | None = None
-    constants: dict[str, str] | None = None
-
-
-@app.put('/api/templates/{tid}')
-def update_template(tid: str, body: TemplateUpdate):
-    if tid == 'default':
-        raise HTTPException(400, 'Không sửa được template mặc định')
-    data = {}
-    if body.mapping is not None:
-        bad = {k: v for k, v in body.mapping.items() if v not in template_io.SOURCES}
-        if bad or not body.mapping:
-            raise HTTPException(400, f'Mapping không hợp lệ: {bad or "trống"}')
-        data['mapping'] = {k.upper(): v for k, v in body.mapping.items()}
-    if body.constants is not None:
-        data['constants'] = body.constants
-    if not store().update(tid, name=body.name, data=data):
-        raise HTTPException(404, 'Template không tồn tại')
-    return store().get(tid)
-
-
-@app.delete('/api/templates/{tid}')
-def delete_template(tid: str):
-    if tid == 'default':
-        raise HTTPException(400, 'Không xoá được template mặc định')
-    store().delete(tid)
-    return {'deleted': tid}
-
-
-# ------------------------------------------------------------------ jobs API
-@app.post('/api/jobs')
-async def create_job(file: UploadFile = File(...), password: str | None = Form(None), bank: str | None = Form(None),
-                     template_id: str | None = Form(None)):
-    data = await file.read()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise HTTPException(413, f'Tệp lớn hơn {settings.max_upload_mb} MB')
-    if not data.startswith(b'%PDF'):
-        raise HTTPException(400, 'Tệp không phải PDF')
-    tpl, fb = resolve_template(template_id)
-    job_id = uuid.uuid4().hex
-    d = JOBS / job_id
-    d.mkdir(parents=True)
-    (d / 'input.pdf').write_bytes(data)
-    (d / 'template.json').write_text(json.dumps(tpl, ensure_ascii=False, default=str))   # snapshot
-    if fb:
-        (d / 'template.bin').write_bytes(fb)
-    write_status(d, id=job_id, filename=file.filename, template=tpl.get('name'), state='queued',
-                 progress=0.0, created_at=time.time())
-    executor.submit(run_job, job_id, password or None, bank or None)
-    return {'id': job_id}
-
-
-@app.get('/api/jobs/{job_id}')
-def get_job(job_id: str):
-    return read_status(job_dir(job_id))
-
-
-@app.get('/api/jobs/{job_id}/result')
-def get_result(job_id: str):
-    d = job_dir(job_id)
-    if not (d / 'result.json').exists():
-        raise HTTPException(409, 'Job chưa xong')
-    return json.loads((d / 'result.json').read_text())
-
-
-@app.get('/api/jobs/{job_id}/preview')
-def get_preview(job_id: str):
-    """The output rows as they appear in the template (for the on-screen table / copying)."""
-    d = job_dir(job_id)
-    if not (d / 'result.json').exists():
-        raise HTTPException(409, 'Job chưa xong')
-    res = load_result(d)
-    tpl, _ = job_template(d)
-    rows, flags = template_io.build_rows(res, tpl)
-    letters = sorted(tpl['mapping'], key=template_io.col_index)
-    headers = {c['letter']: c['header'] for c in tpl.get('columns', [])}
-    if not headers and tpl.get('header_rows'):
-        headers = {template_io.col_letter(i): v for i, v in enumerate(tpl['header_rows'][-1]) if v}
-    out_rows = []
-    for t, row, fl in zip(res.transactions, rows, flags):
-        cells = []
-        for l in letters:
-            v = row[template_io.col_index(l)]
-            if hasattr(v, 'strftime'):
-                v = v.strftime('%d/%m/%Y')
-            cells.append({'v': v, 'review': template_io.col_index(l) in fl})
-        out_rows.append({'stt': t.stt, 'status': t.status, 'cells': cells})
-    return {'template': tpl.get('name'), 'format': tpl['format'],
-            'columns': [{'letter': l, 'header': headers.get(l, ''), 'source': tpl['mapping'][l],
-                         'source_label': template_io.SOURCES.get(tpl['mapping'][l])} for l in letters],
-            'rows': out_rows, 'start_row': tpl.get('data_start_row', 2)}
-
-
-@app.get('/api/jobs/{job_id}/output')
-def get_output(job_id: str):
-    d = job_dir(job_id)
-    tpl, _ = job_template(d)
-    p = output_path(d, tpl)
-    if not p.exists():
-        raise HTTPException(409, 'Job chưa xong')
-    st = read_status(d)
-    stem = Path(st.get('filename') or 'saoke.pdf').stem
-    tname = re.sub(r'[^\w\-]+', '_', tpl.get('name') or 'output')[:40]
-    media = 'application/vnd.ms-excel' if tpl['format'] == 'xls' else \
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    return FileResponse(p, filename=f'{stem}__{tname}.{tpl["format"]}', media_type=media)
-
-
-@app.get('/api/jobs/{job_id}/crops/{name}')
-def get_crop(job_id: str, name: str):
-    if not re.fullmatch(r'[\w\-]+\.png', name):
-        raise HTTPException(404)
-    p = job_dir(job_id) / 'crops' / name
-    if not p.exists():
-        raise HTTPException(404)
-    return FileResponse(p, media_type='image/png')
-
-
-@app.get('/api/jobs/{job_id}/pages/{page}')
-def get_page(job_id: str, page: int):
-    p = job_dir(job_id) / 'pages' / f'p{page:02d}.jpg'
-    if not p.exists():
-        raise HTTPException(404)
-    return FileResponse(p, media_type='image/jpeg')
+    except Exception as e:
+        raise HTTPException(400, f'Không đọc được file mẫu: {e}')
+    return {'name': name.strip() or file.filename, 'filename': file.filename, 'template': stored,
+            'file_b64': base64.b64encode(fb).decode() if fb else None}
 
 
 class Correction(BaseModel):
@@ -358,35 +298,17 @@ class Corrections(BaseModel):
     corrections: list[Correction]
 
 
-@app.post('/api/jobs/{job_id}/corrections')
+@app.post('/internal/jobs/{job_id}/corrections', dependencies=[Depends(internal_only)])
 def post_corrections(job_id: str, body: Corrections):
     d = job_dir(job_id)
-    lock = _locks.setdefault(job_id, threading.Lock())
-    with lock:
-        res = apply_corrections(load_result(d), [c.model_dump() for c in body.corrections])
+    if not (d / 'result.json').exists():
+        raise HTTPException(409, 'Job chưa xong')
+    with job_lock(d):
+        try:
+            res = apply_corrections(load_result(d), [c.model_dump() for c in body.corrections])
+        except KeyError:
+            raise HTTPException(400, 'Dòng không tồn tại')
+        except ValueError as e:
+            raise HTTPException(400, f'Giá trị không hợp lệ: {e}')
         save_result(d, res)
-        write_status(d, summary=summary(res))
     return summary(res)
-
-
-@app.delete('/api/jobs/{job_id}')
-def delete_job(job_id: str):
-    shutil.rmtree(job_dir(job_id), ignore_errors=True)
-    return {'deleted': job_id}
-
-
-@app.get('/health')
-def health():
-    db = 'not-configured' if not settings.database_url else 'unknown'
-    try:
-        store()
-        db = store().backend
-    except HTTPException as e:
-        db = f'error: {e.detail}'
-    return {'ok': True, 'templates': db}
-
-
-# ------------------------------------------------------------------ UI
-@app.get('/', response_class=HTMLResponse)
-def index():
-    return (HERE / 'review' / 'app.html').read_text(encoding='utf-8')

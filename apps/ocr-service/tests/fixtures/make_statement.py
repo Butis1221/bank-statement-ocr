@@ -98,6 +98,34 @@ def write_pdf(path, tx, opening, per_page=30):
     return path
 
 
+def make_scanned(text_pdf, out_pdf, dpi=300, seed=1, skew=0.6, noise=12):
+    """A noisy image-only copy of a text PDF, like a statement that was printed and scanned.
+
+    Every page is rendered at `dpi`, turned slightly (up to `skew` degrees), given grain and a little
+    blur, saved as JPEG and put in a PDF without a text layer, so the pipeline must OCR it.
+    """
+    import io as _io
+
+    import numpy as np
+    import pypdfium2 as pdfium
+    from PIL import Image, ImageFilter
+
+    rnd = random.Random(seed)
+    pages = []
+    doc = pdfium.PdfDocument(str(text_pdf))
+    for i in range(len(doc)):
+        img = doc[i].render(scale=dpi / 72).to_pil().convert('L')
+        img = img.rotate(rnd.uniform(-skew, skew), resample=Image.BICUBIC, expand=False, fillcolor=255)
+        a = np.asarray(img, dtype=np.int16)
+        a = a + np.random.default_rng(seed + i).normal(0, noise, a.shape).astype(np.int16)
+        img = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6))
+        buf = _io.BytesIO()
+        img.save(buf, 'JPEG', quality=70)
+        pages.append(Image.open(buf))
+    pages[0].save(str(out_pdf), 'PDF', save_all=True, append_images=pages[1:], resolution=dpi)
+    return out_pdf
+
+
 if __name__ == '__main__':
     import sys
     t, o = make_transactions()

@@ -4,39 +4,67 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sao kê PDF → Excel</title>
+<meta name="theme-color" content="#0f1311">
+<link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="static/app.css">
 </head>
 <body>
 <header class="bar">
-  <div class="brand">Sao kê PDF → Excel</div>
+  <a class="brand" href="./" title="Về trang giới thiệu">
+    <svg class="mark" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 10h26M10 10v17" stroke="currentColor" stroke-width="2"/><rect x="14" y="14" width="9" height="9" fill="#c8f547"/></svg>
+    <span>Sao kê <i>→</i> Excel</span>
+  </a>
   <nav class="tabs">
     <button data-tab="convert" class="tab active">Chuyển đổi</button>
     <button data-tab="templates" class="tab">Template</button>
   </nav>
+  <div class="user" id="user" hidden>
+    <img id="userPic" alt="" referrerpolicy="no-referrer" hidden>
+    <span id="userName"></span>
+    <form method="post" action="auth/logout"><button type="submit" class="ghost sm">Đăng xuất</button></form>
+  </div>
 </header>
 
 <main>
   <!-- ======================= CONVERT ======================= -->
   <section id="tab-convert">
+    <div class="pagehead">
+      <h1>Chuyển sao kê PDF sang Excel</h1>
+      <p class="muted">Chọn template, tải PDF lên. Kết quả được kiểm tra số dư từng dòng trước khi bạn tải về.</p>
+    </div>
     <form id="upload" class="card upload">
+      <label class="drop" id="drop">
+        <input type="file" name="file" id="pdfFile" accept="application/pdf,.pdf" required>
+        <span class="drop-icon" aria-hidden="true">PDF</span>
+        <span class="drop-text">
+          <b id="dropMain">Kéo thả tệp PDF sao kê vào đây</b>
+          <span class="muted" id="dropSub">hoặc bấm để chọn tệp · bản có lớp chữ hoặc bản scan</span>
+        </span>
+      </label>
       <div class="grid3">
         <label>Template output
           <select name="template_id" id="tplSelect"></select>
         </label>
-        <label>Tệp PDF sao kê (văn bản hoặc scan)
-          <input type="file" name="file" accept="application/pdf" required>
-        </label>
         <label>Mật khẩu PDF (nếu có)
-          <input type="password" name="password" autocomplete="off">
+          <input type="password" name="password" autocomplete="off" placeholder="Bỏ trống nếu tệp không khoá">
         </label>
+        <div class="row end"><button type="submit" id="upBtn">Chuyển đổi</button></div>
       </div>
-      <div class="row">
-        <button type="submit">Chuyển đổi</button>
-        <span id="upmsg" class="muted"></span>
+      <div id="upstate" hidden>
+        <div class="progress"><div id="upbar"></div></div>
+        <p id="upmsg" class="muted small"></p>
       </div>
+      <p id="tplHint" class="hint" hidden>Mẹo: tạo template từ file Excel bạn đang dùng để kết quả ra đúng định dạng đó.
+        <a href="#" onclick="showTab('templates');return false">Tạo template →</a></p>
     </form>
 
-    <div id="recent" class="muted small"></div>
+    <section id="jobsBox" hidden>
+      <div class="listhead"><h2>Tệp gần đây</h2><span class="muted small" id="jobsNote"></span></div>
+      <ul id="jobList" class="joblist"></ul>
+    </section>
 
     <section id="job" hidden>
       <div class="card">
@@ -73,6 +101,10 @@
 
   <!-- ======================= TEMPLATES ======================= -->
   <section id="tab-templates" hidden>
+    <div class="pagehead">
+      <h1>Template output</h1>
+      <p class="muted">Mỗi template là một file Excel mẫu cùng quy tắc cột nào lấy dữ liệu gì.</p>
+    </div>
     <div class="card">
       <h2>Template đã lưu</h2>
       <p class="muted small">Template = file Excel output mẫu + cột nào lấy dữ liệu gì. Lần sau chọn template rồi tải PDF mới là ra đúng định dạng đó.
@@ -106,6 +138,8 @@
   <div class="pv-head"><b id="pv-title"></b><button class="ghost" onclick="pageview.close()">Đóng</button></div>
   <div class="pv-body"><div id="pv-wrap"><img id="pv-img" alt="Trang gốc"><div id="pv-box"></div></div></div>
 </dialog>
+
+<div id="toasts" aria-live="polite"></div>
 
 <script src="static/app.js"></script>
 </body>

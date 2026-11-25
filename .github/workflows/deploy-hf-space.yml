@@ -3,7 +3,7 @@ name: Deploy to Hugging Face Space
 on:
   push:
     branches: [main]
-    paths: ['apps/ocr-service/**', 'deploy/hf-space/**', '.github/workflows/deploy-hf-space.yml']
+    paths: ['apps/**', 'deploy/hf-space/**', 'deploy/single/**', '.github/workflows/deploy-hf-space.yml']
   workflow_dispatch:
 
 env:
@@ -21,16 +21,19 @@ jobs:
         if: env.HAS_TOKEN != 'true' || env.HF_SPACE == ''
         run: echo "::notice::Skipped. Add repository secret HF_TOKEN (Hugging Face write token) and variable HF_SPACE (user/space) to deploy."
 
-      - name: Push apps/ocr-service to the Space
+      - name: Push the single-container build (Go API + OCR worker) to the Space
         if: env.HAS_TOKEN == 'true' && env.HF_SPACE != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/space
-          cp -r apps/ocr-service/. /tmp/space/
+          # the Space builds deploy/single/Dockerfile with this tree as its context
+          mkdir -p /tmp/space/apps /tmp/space/deploy
+          cp -r apps/api apps/web apps/ocr-service /tmp/space/apps/
+          cp -r deploy/single /tmp/space/deploy/
+          cp deploy/single/Dockerfile /tmp/space/Dockerfile
           cp deploy/hf-space/README.md /tmp/space/README.md
-          rm -rf /tmp/space/tests /tmp/space/data
+          rm -rf /tmp/space/apps/ocr-service/tests /tmp/space/apps/ocr-service/data
           cd /tmp/space
           git init -q -b main
           git config user.email "actions@github.com"

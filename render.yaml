@@ -1,0 +1,56 @@
+# Render Blueprint: the whole app (Go API + Python OCR worker) in ONE free web service.
+# Postgres is external (Neon free): set DATABASE_URL when Render asks for it.
+#
+# Free instance = 512 MB RAM / 0.1 CPU, sleeps after 15 min without traffic (~1 min to wake up).
+# The settings below keep the service alive on 512 MB: every statement runs in its own process,
+# which is stopped (and the job fails with a clear message) above OCR_MAX_RSS_MB, instead of the
+# whole service running out of memory. Text-layer PDFs fit easily; scanned PDFs need ~0.6–1 GB per
+# page for OCR, so on the free instance they fail with that message (see DEPLOY_LOCAL.md, section 10).
+services:
+  - type: web
+    name: saoke-excel
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/single/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL            # Neon → Connection string (pooled), ends with ?sslmode=require
+        sync: false
+      - key: GOOGLE_CLIENT_ID        # not a secret: it is sent to every browser during sign-in
+        value: 625113230276-u4l94tk5onp5ipm4nkoevlq78i39nltm.apps.googleusercontent.com
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: APP_PASSWORD            # admin password (user "admin"); read it in the Environment tab
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: INTERNAL_TOKEN
+        generateValue: true
+      # fit in 512 MB / 0.1 CPU
+      - key: OCR_MAX_RSS_MB          # one statement's process may use this much, then it is stopped
+        value: "380"
+      - key: OCR_JOB_TIMEOUT         # seconds; the free instance sleeps after 15 min without traffic
+        value: "900"
+      - key: OCR_WORKERS
+        value: "1"
+      - key: OCR_JOBS
+        value: "1"
+      - key: OCR_MAX_SIDE
+        value: "1280"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: MAX_UPLOAD_MB
+        value: "20"
+      - key: MAX_ACTIVE_JOBS
+        value: "2"
+      - key: MAX_QUEUE
+        value: "30"
+      - key: DB_MAX_CONNS
+        value: "4"
+      - key: JOB_TTL_HOURS
+        value: "24"

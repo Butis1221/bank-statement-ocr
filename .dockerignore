@@ -1,0 +1,13 @@
+# build context for apps/api/Dockerfile and deploy/single/Dockerfile (context = repository root)
+.git
+.env
+.env.*
+!.env.example
+.venv
+.venv-check
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/data
+apps/ocr-service/tests/fixtures/*.pdf
+*.log

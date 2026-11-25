@@ -9,8 +9,9 @@ chọn cột nào lấy *Ngày* (ưu tiên ngày hiệu lực) / *Diễn giải*
 mới lên là ra đúng định dạng ấy — cùng đuôi file, cùng dòng tiêu đề, cùng vị trí cột. Output có 2 sheet:
 sheet dữ liệu theo template và sheet **Cần kiểm tra** (ô chưa xác minh + ảnh cắt từ bản gốc).
 
-Phạm vi: Phase 1–4 của plan + backend một service FastAPI (template lưu trong Postgres/Supabase).
-NestJS, queue, user/billing chưa làm.
+Kiến trúc: **API bằng Go** (`apps/api`: trang web, đăng nhập Google, template, nhận tệp, hàng đợi job) +
+**worker OCR bằng Python** (`apps/ocr-service`: pipeline bên dưới, chạy nhiều worker song song) + **Postgres**
+(template và hàng đợi). Người dùng đăng nhập bằng Google; mỗi tài khoản chỉ thấy dữ liệu của mình. Billing chưa làm.
 
 ```
 Upload PDF
@@ -30,60 +31,60 @@ Chi phí LLM API: $0
 ## Cấu trúc
 
 ```
-pdf-to-excel/
-├── apps/ocr-service/
-│   ├── main.py                 FastAPI: API nội bộ + giao diện review
-│   ├── cli.py                  chạy một file từ dòng lệnh
+├── apps/api/                   Go: cổng vào duy nhất (không bao giờ chờ một lần chuyển đổi)
+│   ├── main.go, app.go         server, các trang, /health, dọn job hết hạn, đưa job của worker chết về hàng đợi
+│   ├── auth.go                 đăng nhập Google (OAuth code flow), cookie phiên có chữ ký, mật khẩu quản trị
+│   ├── handlers.go             API template + job (tải lên ghi thẳng xuống đĩa, phân quyền theo tài khoản, giới hạn)
+│   ├── store.go                Postgres: bảng output_templates và jobs (hàng đợi)
+│   └── ocr.go                  gọi API nội bộ của worker (đọc file mẫu, áp dụng chỉnh sửa)
+├── apps/web/                   giao diện: landing.html, app.html, privacy.html, terms.html, static/
+├── apps/ocr-service/           Python: worker OCR (nội bộ, không mở ra ngoài)
+│   ├── main.py                 vòng lặp lấy job từ hàng đợi + API nội bộ /internal/*
+│   ├── jobqueue.py             nhận job bằng FOR UPDATE SKIP LOCKED, báo tiến độ, heartbeat
 │   ├── pipeline.py             điều phối toàn bộ luồng + áp dụng chỉnh sửa của người dùng
+│   ├── cli.py                  chạy một file từ dòng lệnh
 │   ├── config.py, models.py    cấu hình (env) và cấu trúc dữ liệu chuẩn (Pydantic)
 │   ├── engines/                paddle_engine.py (PP-OCRv6), rapid_engine.py (PP-OCR ONNX), tesseract_engine.py
 │   ├── preprocessing/          render.py, deskew.py, denoise.py
-│   ├── parsers/                pdf_parser.py, table_parser.py, ruled_table.py, header.py, banks/{base,sacombank,bidv}.py
+│   ├── parsers/                pdf_parser.py, table_parser.py, ruled_table.py, header.py, banks/{base,sacombank,bidv,generic}.py
 │   ├── validators/             balance.py, transaction.py, reconciliation.py
 │   ├── recovery/               reocr.py (đọc lại từng ô), description.py (ghép 2 engine cho diễn giải)
-│   ├── exporters/excel.py
-│   ├── review/                 index.html, review.html, static/
+│   ├── exporters/              excel.py, template_io.py (template output)
 │   └── tests/
-├── docker-compose.yml
-└── README.md
+├── deploy/single/              Dockerfile một container (API + worker) cho host chỉ chạy được 1 container
+├── scripts/                    run_local.sh, smoke_test.py (kiểm tra end-to-end), load_test.py (tải đồng thời)
+├── docker-compose.yml          api + ocr-worker + db (+ tunnel)
+└── DEPLOY_LOCAL.md             hướng dẫn chạy, đăng nhập Google, mở ra internet, dịch vụ miễn phí
 ```
 
 ## Chạy
 
-### Bản dùng thử: Hugging Face Spaces (PRO) + Supabase (miễn phí)
-0. Hugging Face hiện yêu cầu gói **PRO** để tạo Space Docker (từ 07/2026).
-1. **Supabase**: tạo project → *Connect* → copy chuỗi **Session pooler** (`postgresql://postgres.xxx:[MẬT KHẨU]@aws-…pooler.supabase.com:5432/postgres`).
-2. **Hugging Face**: tạo Space *Docker / Blank / Private* → *Settings → Variables and secrets* → secret `DATABASE_URL` = chuỗi trên.
-3. **Hugging Face → Settings → Access Tokens**: tạo token quyền *Write*.
-4. **GitHub repo → Settings → Secrets and variables → Actions**: secret `HF_TOKEN` = token trên; (tuỳ chọn) variable `HF_SPACE` = `<user-hf>/<tên-space>`, mặc định `Jayson1221/sao-ke-pdf-excel`.
-5. Push lên `main` (hoặc *Actions → Deploy to Hugging Face Space → Run workflow*): Action đẩy `apps/ocr-service` sang Space, Space tự build.
+Hướng dẫn đầy đủ từng bước: **[DEPLOY_LOCAL.md](DEPLOY_LOCAL.md)**.
 
-Space free: 2 vCPU / 16 GB RAM, ngủ sau 48 giờ không dùng (mở lại tự chạy, mất ~1 phút). Ổ đĩa của Space bị xoá
-khi khởi động lại → tệp sao kê đã xử lý mất (đúng ý: tự xoá), template vẫn còn vì nằm trong Supabase.
-
-### Docker
 ```bash
-docker compose up --build            # http://localhost:8000
-# thêm PaddleOCR PP-OCRv6: đặt WITH_PADDLE: "1" trong docker-compose.yml
+cp .env.example .env                 # đặt APP_PASSWORD, POSTGRES_PASSWORD, INTERNAL_TOKEN
+docker compose up -d --build         # http://localhost:8000
+docker compose up -d --scale ocr-worker=3   # thêm worker khi nhiều người dùng cùng lúc
 ```
+Một container duy nhất (API + worker, Postgres ngoài): `docker build -f deploy/single/Dockerfile -t saoke .`
+Không Docker: `./scripts/run_local.sh` (cần Go 1.24+, Python 3.10–3.12, Tesseract, Postgres).
 
-### Máy cá nhân (Python 3.12, đã có Tesseract: `brew install tesseract tesseract-lang`)
+Chỉ chạy pipeline từ dòng lệnh, không cần API:
 ```bash
 cd apps/ocr-service
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt            # + requirements-paddle.txt nếu muốn PaddleOCR
-uvicorn main:app --reload                      # giao diện: http://localhost:8000
 python cli.py convert ~/Downloads/saoke.pdf -o saoke.xlsx --work-dir /tmp/saoke
 ```
 CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần người kiểm tra, `1` khi lỗi.
 
-### API
+### API (do `apps/api` phục vụ; cần phiên đăng nhập Google hoặc HTTP Basic `admin` + `APP_PASSWORD`)
 | Method | Path | |
 |---|---|---|
-| POST | `/api/jobs` | form-data `file` (+ `password`, `bank`) → `{id}` |
-| GET | `/api/jobs/{id}` | trạng thái, tiến độ, tóm tắt kiểm tra |
+| POST | `/api/jobs` | form-data `file` (+ `password`, `bank`, `template_id`) → `{id}`; 429 khi vượt `MAX_ACTIVE_JOBS` |
+| GET | `/api/jobs` | các tệp gần đây của tài khoản |
+| GET | `/api/jobs/{id}` | trạng thái, tiến độ, vị trí trong hàng đợi (`queue_ahead`), tóm tắt kiểm tra |
 | GET | `/api/jobs/{id}/result` | JSON chuẩn hoá (`StatementResult`) |
-| GET | `/api/jobs/{id}/excel` | tải file Excel |
 | POST | `/api/jobs/{id}/corrections` | `{"corrections":[{"stt":13,"cell":"balance","value":"237841770"}]}` |
 | GET | `/api/jobs/{id}/crops/{stt}_{cell}.png`, `/api/jobs/{id}/pages/{n}` | ảnh cắt / ảnh trang |
 | DELETE | `/api/jobs/{id}` | xoá dữ liệu |
@@ -91,13 +92,18 @@ CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần ngư
 | POST | `/api/templates/inspect` | đọc file mẫu: sheet, dòng tiêu đề, cột, gợi ý mapping |
 | PUT/DELETE | `/api/templates/{id}` | sửa tên/mapping, xoá |
 | GET | `/api/jobs/{id}/output`, `/api/jobs/{id}/preview` | file output theo template / dữ liệu xem trên web |
-| GET | `/` | giao diện web (Chuyển đổi · Template) |
+| GET | `/` | trang giới thiệu (công khai) |
+| GET | `/app` | giao diện web (Chuyển đổi · Template) — cần đăng nhập |
+| GET | `/auth/google/login`, `/auth/google/callback`, `/auth/status`; POST `/auth/logout` | đăng nhập bằng Google |
 
 ### Cấu hình (biến môi trường)
 `OCR_ENGINE` (`auto`|`paddle`|`rapid`), `PADDLE_DET_MODEL`/`PADDLE_REC_MODEL` (mặc định PP-OCRv6 medium),
 `TESSERACT_LANG` (`eng`; `vie+eng` cho sao kê có dấu), `RENDER_DPI` (300), `FUSE_DESCRIPTIONS` (1),
-`OCR_WORKERS` (3), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá tài liệu), `MAX_UPLOAD_MB` (50),
-`DATABASE_URL` (Postgres cho template; trống = SQLite), `APP_PASSWORD` (mật khẩu trang, user `admin`; trống = không đặt).
+`OCR_WORKERS` (3 luồng mỗi tệp), `OCR_JOBS` (1 tệp cùng lúc mỗi worker), `DATA_DIR`, `JOB_TTL_HOURS` (24 — tự xoá tài liệu),
+`MAX_UPLOAD_MB` (50), `MAX_ACTIVE_JOBS` (3 tệp đang chờ mỗi tài khoản), `MAX_QUEUE` (200), `INTERNAL_TOKEN` (khoá giữa API và worker),
+`DATABASE_URL` (Postgres cho template và hàng đợi; bắt buộc), `APP_PASSWORD` (mật khẩu quản trị cho `/app` và API, user `admin`; trống = không đặt),
+`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (đăng nhập bằng Google), `ALLOWED_EMAILS` (email / @tên-miền được phép; trống = mọi tài khoản),
+`PUBLIC_URL`, `SESSION_SECRET`, `SESSION_DAYS` (30), `CONTACT_EMAIL`. Mỗi tài khoản Google chỉ thấy template và job của mình; xem `apps/api/auth.go`.
 
 ## Nguyên tắc kiểm tra (validators/)
 
@@ -133,7 +139,8 @@ Validator, exporter và giao diện không cần sửa.
 ## Tests & nghiệm thu
 ```bash
 cd apps/ocr-service
-pytest                                   # unit + PDF văn bản tổng hợp + API
+pytest                                   # unit + PDF văn bản tổng hợp + API nội bộ của worker
+(cd ../api && go test ./...)              # API Go: đăng nhập, phân quyền theo tài khoản, giới hạn tải lên
 SACOMBANK_PDF=/path/Sacombank_Q3.26.pdf SACOMBANK_WORK=/tmp/sacom pytest tests/test_acceptance_sacombank.py -s
 BIDV_PDF=/path/Q1.2026_VND.pdf BIDV_TRUTH_XLSX=/path/Q1.2026_VND.xlsx pytest tests/test_acceptance_bidv.py -s
 ```

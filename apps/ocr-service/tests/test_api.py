@@ -1,23 +1,29 @@
-"""API flow: template from an example file -> job -> preview -> output in the same format -> corrections."""
+"""The worker side: internal API (templates, corrections) + processing a job directory.
+
+The Go API (apps/api) writes input.pdf + template.json (+ template.bin) into a job directory and
+queues it; `submit()` below plays that part, so these tests need neither Go nor Postgres.
+"""
+import base64
 import io
-import time
+import json
+import uuid
 
 import pytest
 import xlrd
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
+import jobrunner
 import main
 from make_statement import make_transactions, write_pdf
-from storage import TemplateStore
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'JOBS', tmp_path / 'jobs')
     (tmp_path / 'jobs').mkdir()
-    monkeypatch.setattr(main, '_store', TemplateStore(None, str(tmp_path / 't.db')))
-    monkeypatch.setattr(main.settings, 'app_password', '')    # independent of the machine's .env
+    monkeypatch.setattr(main.settings, 'internal_token', '')
+    monkeypatch.setattr(main.settings, 'database_url', '')     # no queue workers in tests
     return TestClient(main.app)
 
 
@@ -40,50 +46,60 @@ def example_xlsx(real_rows=3):
     return buf.getvalue()
 
 
-def wait_done(client, job_id, timeout=120):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        st = client.get(f'/api/jobs/{job_id}').json()
-        if st['state'] in ('done', 'error'):
-            return st
-        time.sleep(0.3)
-    raise TimeoutError
+def prepare(client, file, filename, name, mapping, constants='{}'):
+    r = client.post('/internal/templates/prepare', files={'file': (filename, file)},
+                    data={'name': name, 'mapping': mapping, 'constants': constants})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    tpl = {**p['template'], 'id': 'abc123def456', 'name': p['name'], 'filename': p['filename']}
+    return tpl, base64.b64decode(p['file_b64']) if p['file_b64'] else None
+
+
+def submit(pdf: bytes, tpl: dict, file_bytes: bytes | None = None):
+    """What the Go API does on POST /api/jobs, then what a queue worker does with the job."""
+    job_id = uuid.uuid4().hex
+    d = main.JOBS / job_id
+    d.mkdir()
+    (d / 'input.pdf').write_bytes(pdf)
+    (d / 'template.json').write_text(json.dumps(tpl, ensure_ascii=False))
+    if file_bytes:
+        (d / 'template.bin').write_bytes(file_bytes)
+    seen = []
+    summary = jobrunner.process_job(d, progress=lambda stage, frac, msg='': seen.append(stage))
+    assert 'done' in seen and not (d / 'input.pdf').exists()        # the original PDF is not kept
+    return job_id, d, summary
+
+
+def test_meta_and_inspect(client):
+    meta = client.get('/internal/meta').json()
+    assert meta['sources']['date'] and meta['default_template']['id'] == 'default'
+    assert [c['letter'] for c in meta['default_template']['columns']] == ['A', 'B', 'C', 'D']
+    info = client.post('/internal/templates/inspect', files={'file': ('NKV.xlsx', example_xlsx())}).json()
+    assert info['sheet'] == 'KTSC' and info['header_row'] == 1
+    assert info['suggested_mapping'] == {'D': 'date', 'G': 'description', 'F': 'amount'}
+    assert client.post('/internal/templates/inspect', files={'file': ('x.xlsx', b'not a workbook')}).status_code == 400
 
 
 def test_template_roundtrip_and_job(client, statement):
     tx, pdf = statement
-    ex = example_xlsx()
-    info = client.post('/api/templates/inspect', files={'file': ('NKV.xlsx', ex)}).json()
-    assert info['sheet'] == 'KTSC' and info['header_row'] == 1
-    assert info['suggested_mapping'] == {'D': 'date', 'G': 'description', 'F': 'amount'}
-
-    r = client.post('/api/templates', files={'file': ('NKV.xlsx', ex)},
-                    data={'name': 'NKV test', 'mapping': '{"D":"date","G":"description","F":"amount","A":"const"}',
-                          'constants': '{"A":"CTNH"}'})
-    assert r.status_code == 200, r.text
-    tid = r.json()['id']
-    names = [t['name'] for t in client.get('/api/templates').json()['templates']]
-    assert names == ['Mặc định (Ngày · Diễn giải · Số tiền · Thu/Chi)', 'NKV test']
+    tpl, fb = prepare(client, example_xlsx(), 'NKV.xlsx', 'NKV test',
+                      '{"D":"date","G":"description","F":"amount","A":"const"}', '{"A":"CTNH"}')
     # the example's data rows are not stored anywhere
-    stored, fb = main._store.get(tid, with_file=True)
-    assert b'SECRET' not in fb and 'SECRET' not in str(stored)
+    assert b'SECRET' not in fb and 'SECRET' not in json.dumps(tpl, ensure_ascii=False)
+    assert client.post('/internal/templates/prepare', files={'file': ('NKV.xlsx', example_xlsx())},
+                       data={'name': 'x', 'mapping': '{"D":"nonsense"}'}).status_code == 400
 
-    assert client.post('/api/jobs', files={'file': ('x.txt', b'hello')}).status_code == 400
-    job = client.post('/api/jobs', files={'file': ('saoke.pdf', pdf, 'application/pdf')}, data={'template_id': tid}).json()
-    st = wait_done(client, job['id'])
-    assert st['state'] == 'done', st
-    assert all(c['ok'] for c in st['summary']['checks'])
+    job_id, d, summary = submit(pdf, tpl, fb)
+    assert all(c['ok'] for c in summary['checks']) and summary['transactions'] == 40
 
-    pv = client.get(f'/api/jobs/{job["id"]}/preview').json()
+    pv = json.loads((d / 'preview.json').read_text())
     assert [c['letter'] for c in pv['columns']] == ['A', 'D', 'F', 'G']
     first = pv['rows'][0]['cells']
     want_amount = tx[0]['debit'] or tx[0]['credit']
     assert first[0]['v'] == 'CTNH' and first[1]['v'] == tx[0]['value_date'].strftime('%d/%m/%Y')
     assert first[2]['v'] == want_amount and first[3]['v'] == tx[0]['description']
 
-    out = client.get(f'/api/jobs/{job["id"]}/output')
-    assert out.status_code == 200 and 'NKV_test.xlsx' in out.headers['content-disposition']
-    wb = load_workbook(io.BytesIO(out.content))
+    wb = load_workbook(d / 'output.xlsx')
     assert wb.sheetnames == ['KTSC', 'Cần kiểm tra']
     ws = wb['KTSC']
     assert [c.value for c in ws[1]] == ['LCTG', 'SR_HD', 'SO_HD', 'NGAY_HD', 'DIENGIAI', 'TTVND', 'MATHANG']
@@ -102,47 +118,39 @@ def test_xls_template_gives_xls_output(client, statement, tmp_path):
     ws.write(1, 3, 'example row')
     p = tmp_path / 'tpl.xls'
     wb.save(str(p))
-    tid = client.post('/api/templates', files={'file': ('tpl.xls', p.read_bytes())},
-                      data={'name': 'XLS', 'mapping': '{"B":"date","C":"amount","D":"description"}'}).json()['id']
-    job = client.post('/api/jobs', files={'file': ('s.pdf', pdf, 'application/pdf')}, data={'template_id': tid}).json()
-    assert wait_done(client, job['id'])['state'] == 'done'
-    out = client.get(f'/api/jobs/{job["id"]}/output')
-    book = xlrd.open_workbook(file_contents=out.content)
-    sh = book.sheet_by_index(0)
+    tpl, fb = prepare(client, p.read_bytes(), 'tpl.xls', 'XLS', '{"B":"date","C":"amount","D":"description"}')
+    _, d, _ = submit(pdf, tpl, fb)
+    sh = xlrd.open_workbook(str(d / 'output.xls')).sheet_by_index(0)
     assert sh.row_values(0) == ['LCTG', 'NGAY_HD', 'TTVND', 'MATHANG']
     assert sh.nrows == 41 and sh.cell_value(1, 3) == tx[0]['description']
 
 
-def test_corrections_and_template_edit(client, statement):
+def test_corrections(client, statement):
     tx, pdf = statement
-    job = client.post('/api/jobs', files={'file': ('s.pdf', pdf, 'application/pdf')}).json()   # default template
-    assert wait_done(client, job['id'])['state'] == 'done'
-    res = client.get(f'/api/jobs/{job["id"]}/result').json()
+    job_id, d, _ = submit(pdf, client.get('/internal/meta').json()['default_template'])
+    res = json.loads((d / 'result.json').read_text())
     bad = res['transactions'][4]['balance'] + 1000
-    s = client.post(f'/api/jobs/{job["id"]}/corrections',
+    s = client.post(f'/internal/jobs/{job_id}/corrections',
                     json={'corrections': [{'stt': 5, 'cell': 'balance', 'value': f'{bad:,}'}]}).json()
     assert not next(c for c in s['checks'] if c['name'].startswith('Số dư từng'))['ok']
-    s = client.post(f'/api/jobs/{job["id"]}/corrections',
+    s = client.post(f'/internal/jobs/{job_id}/corrections',
                     json={'corrections': [{'stt': 5, 'cell': 'balance', 'value': str(tx[4]['balance'])},
                                           {'stt': 6, 'cell': 'balance', 'value': str(tx[5]['balance'])}]}).json()
     assert next(c for c in s['checks'] if c['name'].startswith('Số dư từng'))['ok']
+    # the files the API serves follow the correction
+    assert json.loads((d / 'result.json').read_text())['transactions'][4]['balance'] == tx[4]['balance']
+    r = client.post(f'/internal/jobs/{job_id}/corrections', json={'corrections': [{'stt': 3, 'cell': 'description', 'value': 'SUA TAY'}]})
+    assert r.status_code == 200 and load_workbook(d / 'output.xlsx').worksheets[0]['B4'].value == 'SUA TAY'
+    assert json.loads((d / 'preview.json').read_text())['rows'][2]['cells'][1]['v'] == 'SUA TAY'
 
-    tid = client.post('/api/templates', files={'file': ('NKV.xlsx', example_xlsx())},
-                      data={'name': 'A', 'mapping': '{"D":"date"}'}).json()['id']
-    t = client.put(f'/api/templates/{tid}', json={'name': 'B', 'mapping': {'D': 'value_date', 'G': 'description'}}).json()
-    assert t['name'] == 'B' and t['mapping'] == {'D': 'value_date', 'G': 'description'}
-    assert client.put(f'/api/templates/{tid}', json={'mapping': {'D': 'nonsense'}}).status_code == 400
-    assert client.delete(f'/api/templates/{tid}').status_code == 200
-    assert client.get(f'/api/templates/{tid}').status_code == 404
-    assert client.get('/api/jobs/../../etc').status_code == 404
-    assert client.delete(f'/api/jobs/{job["id"]}').status_code == 200
+    assert client.post(f'/internal/jobs/{job_id}/corrections', json={'corrections': [{'stt': 999, 'cell': 'balance', 'value': '1'}]}).status_code == 400
+    assert client.post('/internal/jobs/' + '0' * 32 + '/corrections', json={'corrections': []}).status_code == 404
+    assert client.post('/internal/jobs/..%2F..%2Fetc/corrections', json={'corrections': []}).status_code == 404
 
 
-def test_app_password(client, monkeypatch):
-    monkeypatch.setattr(main.settings, 'app_password', 's3cret')
+def test_internal_token(client, monkeypatch):
+    monkeypatch.setattr(main.settings, 'internal_token', 's3cret')
     assert client.get('/health').status_code == 200                       # health stays open for probes
-    assert client.get('/').status_code == 401
-    assert client.get('/api/templates').status_code == 401
-    assert client.get('/', auth=('admin', 'wrong')).status_code == 401
-    assert client.get('/', auth=('admin', 's3cret')).status_code == 200
-    assert client.get('/api/templates', auth=('anyone', 's3cret')).status_code == 200
+    assert client.get('/internal/meta').status_code == 403
+    assert client.get('/internal/meta', headers={'X-Internal-Token': 'wrong'}).status_code == 403
+    assert client.get('/internal/meta', headers={'X-Internal-Token': 's3cret'}).status_code == 200

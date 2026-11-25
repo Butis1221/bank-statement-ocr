@@ -1,0 +1,565 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var (
+	jobIDRe    = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	cropNameRe = regexp.MustCompile(`^[A-Za-z0-9_\-]+\.png$`)
+	unsafeName = regexp.MustCompile(`[^\p{L}\p{N}_\-]+`)
+	letterRe   = regexp.MustCompile(`^[A-Z]{1,3}$`)
+)
+
+func newHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// ------------------------------------------------------------------ templates
+
+func templateJSON(t *Template) map[string]any {
+	out := map[string]any{}
+	for k, v := range t.Data {
+		out[k] = v
+	}
+	out["id"], out["name"], out["filename"] = t.ID, t.Name, t.Filename
+	return out
+}
+
+func (a *App) listTemplates(w http.ResponseWriter, r *http.Request) {
+	meta, err := a.ocr.Meta(r.Context())
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	d := meta.DefaultTemplate
+	out := []map[string]any{{"id": d["id"], "name": d["name"], "format": d["format"], "mapping": d["mapping"], "builtin": true}}
+	list, err := a.store.ListTemplates(r.Context(), ownerOf(r))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"templates": out, "error": "Không kết nối được database template."})
+		return
+	}
+	for _, t := range list {
+		mapping := t.Data["mapping"]
+		if mapping == nil {
+			mapping = map[string]any{}
+		}
+		out = append(out, map[string]any{"id": t.ID, "name": t.Name, "filename": t.Filename, "created_at": t.CreatedAt,
+			"updated_at": t.UpdatedAt, "format": t.Data["format"], "sheet": t.Data["sheet"], "mapping": mapping})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": out, "storage": "postgres"})
+}
+
+func (a *App) templateSources(w http.ResponseWriter, r *http.Request) {
+	meta, err := a.ocr.Meta(r.Context())
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, meta.Sources)
+}
+
+const maxTemplateBytes = 25 << 20
+
+// inspectTemplate: the example workbook is read by the Python side (xlrd / openpyxl).
+func (a *App) inspectTemplate(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, maxTemplateBytes)
+	raw, err := a.ocr.call(r.Context(), http.MethodPost, "/internal/templates/inspect", r.Header.Get("Content-Type"), body)
+	if err != nil {
+		failErr(w, tooLarge(err, "File mẫu lớn hơn 25 MB"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(raw)
+}
+
+func tooLarge(err error, msg string) error {
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		return &apiError{http.StatusRequestEntityTooLarge, msg}
+	}
+	return err
+}
+
+func (a *App) createTemplate(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, maxTemplateBytes)
+	raw, err := a.ocr.call(r.Context(), http.MethodPost, "/internal/templates/prepare", r.Header.Get("Content-Type"), body)
+	if err != nil {
+		failErr(w, tooLarge(err, "File mẫu lớn hơn 25 MB"))
+		return
+	}
+	var p struct {
+		Name     string         `json:"name"`
+		Filename string         `json:"filename"`
+		Template map[string]any `json:"template"`
+		FileB64  *string        `json:"file_b64"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.Template == nil {
+		fail(w, http.StatusBadGateway, "Dịch vụ xử lý trả về dữ liệu không hợp lệ.")
+		return
+	}
+	t := &Template{ID: newHex(6), Name: p.Name, Filename: p.Filename, Data: p.Template}
+	if p.FileB64 != nil {
+		if t.File, err = base64.StdEncoding.DecodeString(*p.FileB64); err != nil {
+			fail(w, http.StatusBadGateway, "Dịch vụ xử lý trả về dữ liệu không hợp lệ.")
+			return
+		}
+	}
+	if err := a.store.CreateTemplate(r.Context(), ownerOf(r), t); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": t.ID})
+}
+
+func (a *App) getTemplate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "default" {
+		meta, err := a.ocr.Meta(r.Context())
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		out := map[string]any{"builtin": true}
+		for k, v := range meta.DefaultTemplate {
+			out[k] = v
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	t, err := a.store.GetTemplate(r.Context(), id, ownerOf(r), false)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if t == nil {
+		fail(w, http.StatusNotFound, "Template không tồn tại")
+		return
+	}
+	writeJSON(w, http.StatusOK, templateJSON(t))
+}
+
+func (a *App) updateTemplate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "default" {
+		fail(w, http.StatusBadRequest, "Không sửa được template mặc định")
+		return
+	}
+	var body struct {
+		Name      *string            `json:"name"`
+		Mapping   map[string]string  `json:"mapping"`
+		Constants *map[string]string `json:"constants"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "Dữ liệu gửi lên không hợp lệ")
+		return
+	}
+	data := map[string]any{}
+	if body.Mapping != nil {
+		meta, err := a.ocr.Meta(r.Context())
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		mapping := map[string]any{}
+		for k, v := range body.Mapping {
+			k = strings.ToUpper(k)
+			if _, ok := meta.Sources[v]; !ok || !letterRe.MatchString(k) {
+				fail(w, http.StatusBadRequest, fmt.Sprintf("Mapping không hợp lệ: %s → %s", k, v))
+				return
+			}
+			mapping[k] = v
+		}
+		if len(mapping) == 0 {
+			fail(w, http.StatusBadRequest, "Mapping không hợp lệ: trống")
+			return
+		}
+		data["mapping"] = mapping
+	}
+	if body.Constants != nil {
+		data["constants"] = *body.Constants
+	}
+	name := ""
+	if body.Name != nil {
+		name = strings.TrimSpace(*body.Name)
+	}
+	ok, err := a.store.UpdateTemplate(r.Context(), id, ownerOf(r), name, data)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if !ok {
+		fail(w, http.StatusNotFound, "Template không tồn tại")
+		return
+	}
+	t, err := a.store.GetTemplate(r.Context(), id, ownerOf(r), false)
+	if err != nil || t == nil {
+		failErr(w, errors.Join(err, errors.New("template vanished after update")))
+		return
+	}
+	writeJSON(w, http.StatusOK, templateJSON(t))
+}
+
+func (a *App) deleteTemplate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "default" {
+		fail(w, http.StatusBadRequest, "Không xoá được template mặc định")
+		return
+	}
+	if err := a.store.DeleteTemplate(r.Context(), id, ownerOf(r)); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+}
+
+// ------------------------------------------------------------------ jobs
+
+// createJob streams the upload straight to disk (never the whole PDF in memory), snapshots the
+// template next to it and puts a row in the queue. The OCR workers take it from there.
+func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
+	ctx, owner := r.Context(), ownerOf(r)
+	if a.cfg.MaxActiveJobs > 0 {
+		if n, err := a.store.CountActive(ctx, owner); err == nil && n >= a.cfg.MaxActiveJobs {
+			fail(w, http.StatusTooManyRequests, fmt.Sprintf("Bạn đang có %d tệp chờ xử lý. Hãy đợi xong rồi tải thêm.", n))
+			return
+		}
+	}
+	if a.cfg.MaxQueue > 0 {
+		if q, _, err := a.store.QueueStats(ctx); err == nil && q >= a.cfg.MaxQueue {
+			fail(w, http.StatusServiceUnavailable, "Hệ thống đang quá tải. Hãy thử lại sau ít phút.")
+			return
+		}
+	}
+	maxBytes := int64(a.cfg.MaxUploadMB) << 20
+	tooBig := fmt.Sprintf("Tệp lớn hơn %d MB", a.cfg.MaxUploadMB)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(1<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		fail(w, http.StatusBadRequest, "Yêu cầu không hợp lệ: cần multipart/form-data")
+		return
+	}
+	id := newHex(16)
+	dir := filepath.Join(a.jobsDir(), id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		failErr(w, err)
+		return
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+
+	var filename, password, bank, templateID string
+	gotFile := false
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			failErr(w, tooLarge(err, tooBig))
+			return
+		}
+		switch part.FormName() {
+		case "file":
+			filename = part.FileName()
+			head := make([]byte, 4)
+			if _, err := io.ReadFull(part, head); err != nil || string(head) != "%PDF" {
+				fail(w, http.StatusBadRequest, "Tệp không phải PDF")
+				return
+			}
+			f, err := os.Create(filepath.Join(dir, "input.pdf.part"))
+			if err != nil {
+				failErr(w, err)
+				return
+			}
+			_, _ = f.Write(head)
+			n, err := io.Copy(f, io.LimitReader(part, maxBytes-3))
+			_ = f.Close()
+			if err != nil {
+				failErr(w, tooLarge(err, tooBig))
+				return
+			}
+			if n+4 > maxBytes {
+				fail(w, http.StatusRequestEntityTooLarge, tooBig)
+				return
+			}
+			gotFile = true
+		case "password", "bank", "template_id":
+			raw, _ := io.ReadAll(io.LimitReader(part, 4096))
+			switch part.FormName() {
+			case "password":
+				password = string(raw)
+			case "bank":
+				bank = strings.TrimSpace(string(raw))
+			default:
+				templateID = strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	if !gotFile {
+		fail(w, http.StatusUnprocessableEntity, "Chưa chọn tệp PDF")
+		return
+	}
+
+	// snapshot of the template: later edits or deletion do not change this job's output
+	var tpl map[string]any
+	var tplFile []byte
+	if templateID == "" || templateID == "default" {
+		meta, err := a.ocr.Meta(ctx)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		tpl = meta.DefaultTemplate
+	} else {
+		t, err := a.store.GetTemplate(ctx, templateID, owner, true)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		if t == nil {
+			fail(w, http.StatusNotFound, "Template không tồn tại")
+			return
+		}
+		tpl, tplFile = templateJSON(t), t.File
+	}
+	raw, _ := json.Marshal(tpl)
+	if err := os.WriteFile(filepath.Join(dir, "template.json"), raw, 0o644); err != nil {
+		failErr(w, err)
+		return
+	}
+	if tplFile != nil {
+		if err := os.WriteFile(filepath.Join(dir, "template.bin"), tplFile, 0o644); err != nil {
+			failErr(w, err)
+			return
+		}
+	}
+	if err := os.Rename(filepath.Join(dir, "input.pdf.part"), filepath.Join(dir, "input.pdf")); err != nil {
+		failErr(w, err)
+		return
+	}
+	job := &Job{ID: id, Owner: owner, Filename: filename, Template: str(tpl["name"]), CreatedAt: nowSec()}
+	if err := a.store.CreateJob(ctx, job, password, bank); err != nil {
+		failErr(w, err)
+		return
+	}
+	done = true
+	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+}
+
+// ownedJob returns the job only if it belongs to the caller: someone else's job looks like a missing one.
+func (a *App) ownedJob(w http.ResponseWriter, r *http.Request) (*Job, string, bool) {
+	id := r.PathValue("id")
+	if jobIDRe.MatchString(id) {
+		j, err := a.store.GetJob(r.Context(), id)
+		if err != nil {
+			failErr(w, err)
+			return nil, "", false
+		}
+		if j != nil && j.Owner == ownerOf(r) {
+			return j, filepath.Join(a.jobsDir(), id), true
+		}
+	}
+	fail(w, http.StatusNotFound, "Job không tồn tại")
+	return nil, "", false
+}
+
+func (a *App) jobJSON(r *http.Request, j *Job) map[string]any {
+	out := map[string]any{"id": j.ID, "filename": j.Filename, "template": j.Template, "state": j.State, "stage": j.Stage,
+		"progress": j.Progress, "message": j.Message, "created_at": j.CreatedAt, "updated_at": j.UpdatedAt}
+	if j.Error != "" {
+		out["error"] = j.Error
+	}
+	if j.Summary != nil {
+		out["summary"] = j.Summary
+	}
+	return out
+}
+
+func (a *App) getJob(w http.ResponseWriter, r *http.Request) {
+	j, _, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	out := a.jobJSON(r, j)
+	if j.State == "queued" {
+		if n, err := a.store.QueueAhead(r.Context(), j.CreatedAt); err == nil {
+			out["queue_ahead"] = n // how many uploads are in front of this one
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) listJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := a.store.ListJobs(r.Context(), ownerOf(r), 30)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(jobs))
+	for i := range jobs {
+		j := &jobs[i]
+		item := map[string]any{"id": j.ID, "filename": j.Filename, "template": j.Template, "state": j.State,
+			"progress": j.Progress, "created_at": j.CreatedAt}
+		if j.Error != "" {
+			item["error"] = j.Error
+		}
+		var s struct {
+			Transactions *int `json:"transactions"`
+			ReviewCells  *int `json:"review_cells"`
+		}
+		if j.Summary != nil && json.Unmarshal(j.Summary, &s) == nil {
+			item["transactions"], item["review_cells"] = s.Transactions, s.ReviewCells
+		}
+		out = append(out, item)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "ttl_hours": a.cfg.JobTTLHours,
+		"max_upload_mb": a.cfg.MaxUploadMB, "max_active": a.cfg.MaxActiveJobs})
+}
+
+func (a *App) deleteJob(w http.ResponseWriter, r *http.Request) {
+	j, dir, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	_ = os.RemoveAll(dir)
+	if err := a.store.DeleteJob(r.Context(), j.ID); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": j.ID})
+}
+
+func serveJobFile(w http.ResponseWriter, r *http.Request, path, cache string) bool {
+	if st, err := os.Stat(path); err != nil || st.IsDir() {
+		return false
+	}
+	w.Header().Set("Cache-Control", cache)
+	http.ServeFile(w, r, path)
+	return true
+}
+
+// jobFile serves a JSON file the worker wrote (result.json, preview.json).
+func (a *App) jobFile(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, dir, ok := a.ownedJob(w, r)
+		if !ok {
+			return
+		}
+		if !serveJobFile(w, r, filepath.Join(dir, name), "no-store") {
+			fail(w, http.StatusConflict, "Job chưa xong")
+		}
+	}
+}
+
+func (a *App) jobOutput(w http.ResponseWriter, r *http.Request) {
+	j, dir, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	var tpl struct {
+		Name   string `json:"name"`
+		Format string `json:"format"`
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "template.json"))
+	_ = json.Unmarshal(raw, &tpl)
+	if tpl.Format != "xls" {
+		tpl.Format = "xlsx"
+	}
+	path := filepath.Join(dir, "output."+tpl.Format)
+	if st, err := os.Stat(path); err != nil || st.IsDir() {
+		fail(w, http.StatusConflict, "Job chưa xong")
+		return
+	}
+	stem := strings.TrimSuffix(filepath.Base(j.Filename), filepath.Ext(j.Filename))
+	if stem == "" || stem == "." {
+		stem = "saoke"
+	}
+	tname := []rune(unsafeName.ReplaceAllString(tpl.Name, "_"))
+	if len(tname) == 0 {
+		tname = []rune("output")
+	}
+	if len(tname) > 40 {
+		tname = tname[:40]
+	}
+	ctype := "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	if tpl.Format == "xls" {
+		ctype = "application/vnd.ms-excel"
+	}
+	name := fmt.Sprintf("%s__%s.%s", stem, string(tname), tpl.Format)
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, path)
+}
+
+func (a *App) jobCrop(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if !cropNameRe.MatchString(name) || !serveJobFile(w, r, filepath.Join(dir, "crops", name), "private, max-age=3600") {
+		http.NotFound(w, r)
+	}
+}
+
+func (a *App) jobPage(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("page"))
+	if err != nil || n < 0 || n > 9999 || !serveJobFile(w, r, filepath.Join(dir, "pages", fmt.Sprintf("p%02d.jpg", n)), "private, max-age=3600") {
+		http.NotFound(w, r)
+	}
+}
+
+// jobCorrections: the worker side re-checks the balances and rewrites the output file.
+func (a *App) jobCorrections(w http.ResponseWriter, r *http.Request) {
+	j, _, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil || !json.Valid(body) {
+		fail(w, http.StatusUnprocessableEntity, "Dữ liệu gửi lên không hợp lệ")
+		return
+	}
+	summary, err := a.ocr.postJSON(r.Context(), "/internal/jobs/"+j.ID+"/corrections", body)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	summary = bytes.TrimSpace(summary)
+	if err := a.store.SetSummary(r.Context(), j.ID, summary); err != nil {
+		failErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(summary)
+}

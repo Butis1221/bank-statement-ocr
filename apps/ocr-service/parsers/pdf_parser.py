@@ -21,13 +21,15 @@ def analyze(path, password=None):
             # keep_blank_chars: a phrase ("Long ga phe thai ...") stays one box, like an OCR text line;
             # different columns are still separated by their larger gaps
             words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
-            for w in words:
-                w['text'] = w['text'].strip()
-            words = [w for w in words if w['text']]
+            # keep only what is used: pdfplumber's word dicts and cached layout are large, and a long
+            # statement would otherwise hold every page in memory (matters on small servers)
+            words = [{'text': w['text'].strip(), 'x0': w['x0'], 'x1': w['x1'], 'top': w['top'], 'bottom': w['bottom']}
+                     for w in words if w['text'].strip()]
             digit_words = sum(1 for w in words if re.search(r'\d', w['text']))
             kind = 'text' if digit_words >= MIN_WORDS_WITH_DIGITS else 'scan'
             pages.append({'index': i, 'kind': kind, 'words': words if kind == 'text' else [],
                           'width': float(page.width), 'height': float(page.height)})
+            page.close()                                  # drop this page's cached objects
     return pages
 
 

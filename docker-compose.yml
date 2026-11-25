@@ -1,4 +1,4 @@
-# Local deployment: app + Postgres (templates). Optional public tunnel.
+# Local deployment: Go API + Python OCR worker(s) + Postgres (templates, job queue). Optional public tunnel.
 #
 #   cp .env.example .env          # then set APP_PASSWORD (required before going public)
 #   docker compose up -d --build                    # http://localhost:8000
@@ -9,27 +9,63 @@
 #   docker compose --profile public-named up -d
 
 services:
-  ocr-service:
+  # Public backend (Go): pages, sign-in, templates, uploads, job queue. Never blocks on a conversion.
+  api:
     build:
-      context: ./apps/ocr-service
-      args:
-        WITH_PADDLE: ${WITH_PADDLE:-0}      # 1 = add PaddleOCR PP-OCRv6 (bigger image, downloads models)
+      context: .
+      dockerfile: apps/api/Dockerfile
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8000}:8000"
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD:-app-local-only}@db:5432/app}
+      OCR_URL: http://ocr-worker:8100
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
       APP_PASSWORD: ${APP_PASSWORD:-}
-      OCR_ENGINE: ${OCR_ENGINE:-auto}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       JOB_TTL_HOURS: ${JOB_TTL_HOURS:-24}
-      OCR_WORKERS: ${OCR_WORKERS:-3}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      MAX_ACTIVE_JOBS: ${MAX_ACTIVE_JOBS:-3}
+      MAX_QUEUE: ${MAX_QUEUE:-200}
+    volumes:
+      - jobs:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      ocr-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # OCR worker (Python): takes jobs from the Postgres queue. Not published on the host.
+  # More throughput:  docker compose up -d --scale ocr-worker=3   (or OCR_JOBS=2 in .env)
+  ocr-worker:
+    build:
+      context: ./apps/ocr-service
+      args:
+        WITH_PADDLE: ${WITH_PADDLE:-0}      # 1 = add PaddleOCR PP-OCRv6 (bigger image, downloads models)
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD:-app-local-only}@db:5432/app}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
+      OCR_ENGINE: ${OCR_ENGINE:-auto}
+      OCR_WORKERS: ${OCR_WORKERS:-3}
+      OCR_JOBS: ${OCR_JOBS:-1}
     volumes:
       - jobs:/data
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -43,7 +79,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app-local-only}
       POSTGRES_DB: app
     volumes:
-      - pgdata:/var/lib/postgresql/data     # templates survive restarts / rebuilds
+      - pgdata:/var/lib/postgresql/data     # templates and the job queue survive restarts / rebuilds
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d app"]
       interval: 5s
@@ -54,9 +90,9 @@ services:
   # Quick tunnel: free, no account, random https://<words>.trycloudflare.com URL (changes on restart).
   tunnel:
     image: cloudflare/cloudflared:latest
-    command: tunnel --no-autoupdate --url http://ocr-service:8000
+    command: tunnel --no-autoupdate --url http://api:8000
     depends_on:
-      ocr-service:
+      api:
         condition: service_healthy
     profiles: ["public"]
     restart: unless-stopped
@@ -66,7 +102,7 @@ services:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-missing}
     depends_on:
-      ocr-service:
+      api:
         condition: service_healthy
     profiles: ["public-named"]
     restart: unless-stopped

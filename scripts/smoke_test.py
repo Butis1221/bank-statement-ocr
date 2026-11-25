@@ -96,15 +96,29 @@ def main():
     if a.require_postgres:
         check('Template lưu trong Postgres', tpl_backend == 'postgres', tpl_backend)
 
-    r = anon.get('')
+    # the landing page is public; the app (/app) and the whole API need a Google session or the admin password
+    land = anon.get('')
+    check('Trang giới thiệu mở được (công khai)', land.status_code == 200 and 'Sao kê PDF' in land.text,
+          f'HTTP {land.status_code}')
+    try:
+        st = anon.get('auth/status').json()
+    except Exception:
+        st = {}
     if a.password:
+        r = anon.get('api/templates')
         check('Không có mật khẩu thì bị chặn (401)', r.status_code == 401, f'HTTP {r.status_code}')
-        bad = httpx.get(base, auth=('admin', a.password + 'x'), timeout=30)
+        r = httpx.get(base + 'app', timeout=30)                      # no redirect following
+        check('Chưa đăng nhập thì không vào được ứng dụng', r.status_code in (401, 303), f'HTTP {r.status_code}')
+        bad = httpx.get(base + 'api/templates', auth=('admin', a.password + 'x'), timeout=30)
         check('Sai mật khẩu thì bị chặn (401)', bad.status_code == 401, f'HTTP {bad.status_code}')
     else:
-        check('Có đặt APP_PASSWORD trước khi mở ra ngoài', local,
-              'chưa đặt mật khẩu' + ('' if local else ' — URL public đang mở cho bất kỳ ai!'))
-    page = c.get('')
+        check('Có bật đăng nhập (APP_PASSWORD hoặc Google) trước khi mở ra ngoài', local or st.get('required'),
+              'chưa bật đăng nhập' + ('' if local else ' — URL public đang mở cho bất kỳ ai!'))
+        if st.get('required'):
+            check('Có --password để kiểm tra API', False, 'đặt APP_PASSWORD trong .env rồi chạy lại với --password')
+            return finish()
+    print(f'       đăng nhập Google: {"bật" if st.get("google") else "chưa cấu hình"}')
+    page = c.get('app')
     check('Trang web mở được', page.status_code == 200 and 'Sao kê PDF' in page.text, f'HTTP {page.status_code}')
     js = c.get('static/app.js')
     check('Tài nguyên tĩnh tải được', js.status_code == 200 and 'loadTemplates' in js.text, f'HTTP {js.status_code}')

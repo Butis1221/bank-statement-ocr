@@ -1,0 +1,67 @@
+"""One statement, in a process of its own:  python -m jobrunner < job.json
+
+The worker (main.py) starts this process for every job and watches its memory. Running out of memory
+(a big scan on a 512 MB free-tier server) then kills this process only: the job fails with a clear
+message and the service keeps running.
+
+Input (stdin, JSON): {"dir": ".../jobs/<id>", "password": "...", "bank": "..."}
+Output (stdout, one JSON object per line): {"progress": [stage, fraction, message]}, then
+{"summary": {...}} on success or {"error": "message for the user"}.
+"""
+import json
+import logging
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+
+def process_job(d: Path, password=None, bank=None, progress=None) -> dict:
+    """Run the whole pipeline for the statement in `d` and write the results next to it."""
+    import jobfiles
+    from config import settings
+    from pipeline import Pipeline                    # OpenCV, ONNX Runtime, OCR models: only in this process
+
+    res = Pipeline(settings, progress or (lambda *a: None)).run(d / 'input.pdf', d, password=password, bank=bank)
+    with jobfiles.job_lock(d):
+        jobfiles.save_result(d, res)
+    (d / 'input.pdf').unlink(missing_ok=True)        # keep page images for review, not the original PDF
+    return jobfiles.summary(res)
+
+
+def main() -> int:
+    proto = os.fdopen(os.dup(1), 'w', buffering=1)   # the protocol channel …
+    os.dup2(2, 1)                                    # … and anything a library prints goes to the log
+    try:                                             # if the kernel must kill something, kill this process
+        with open('/proc/self/oom_score_adj', 'w') as f:
+            f.write('1000')
+    except OSError:
+        pass
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s:jobrunner:%(message)s')
+
+    def emit(**kw):
+        proto.write(json.dumps(kw, ensure_ascii=False, default=str) + '\n')
+
+    last = {'t': 0.0, 'stage': None}
+
+    def progress(stage, frac, msg=''):
+        now = time.time()
+        if stage == last['stage'] and now - last['t'] < 0.4 and frac < 1:
+            return                                   # the browser polls every second or so
+        last.update(t=now, stage=stage)
+        emit(progress=[stage, round(float(frac), 3), msg])
+
+    job = json.loads(sys.stdin.read() or '{}')
+    try:
+        emit(summary=process_job(Path(job['dir']), job.get('password') or None, job.get('bank') or None, progress))
+        return 0
+    except Exception as e:
+        traceback.print_exc()
+        import jobfiles
+        emit(error=jobfiles.friendly_error(e))
+        return 3
+
+
+if __name__ == '__main__':
+    sys.exit(main())

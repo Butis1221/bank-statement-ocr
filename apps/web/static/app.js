@@ -17,11 +17,60 @@ let jobId = null, result = null, preview = null;
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = './?auth=signin'; throw new Error('Phiên đăng nhập đã hết hạn'); }
   const ct = r.headers.get('content-type') || '';
   const body = ct.includes('json') ? await r.json() : null;
   if (!r.ok) throw new Error((body && body.detail) || `Lỗi ${r.status}`);
   return body;
 }
+
+// ------------------------------------------------------------------ dropdown drawn by the page
+// The native <select> stays in the form (hidden) and keeps the value; call sel.fsSync() after changing it from code.
+function fancySelect(sel) {
+  const wrap = Object.assign(document.createElement('div'), { className: 'fs' });
+  const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'fs-btn' });
+  const list = Object.assign(document.createElement('ul'), { className: 'fs-list', hidden: true });
+  btn.setAttribute('aria-haspopup', 'listbox'); list.setAttribute('role', 'listbox');
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.append(btn, sel, list);
+  let active = -1;
+  const items = () => [...list.children];
+  const setActive = (i) => {
+    active = Math.max(0, Math.min(i, sel.options.length - 1));
+    items().forEach((li, j) => li.classList.toggle('active', j === active));
+    if (items()[active]) items()[active].scrollIntoView({ block: 'nearest' });
+  };
+  const close = () => { list.hidden = true; wrap.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); };
+  const open = () => { list.hidden = false; wrap.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); setActive(sel.selectedIndex); };
+  const choose = (i) => {
+    if (i !== sel.selectedIndex) { sel.selectedIndex = i; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    sel.fsSync(); close(); btn.focus();
+  };
+  sel.fsSync = () => {
+    const cur = sel.options[sel.selectedIndex];
+    btn.innerHTML = `<span>${esc(cur ? cur.textContent : '')}</span>`;
+    list.innerHTML = [...sel.options].map((o, i) =>
+      `<li role="option" aria-selected="${i === sel.selectedIndex}" title="${esc(o.textContent)}"><span>${esc(o.textContent)}</span></li>`).join('');
+  };
+  btn.onclick = () => (list.hidden ? open() : close());
+  list.onclick = (e) => {
+    e.preventDefault();                                   // the field sits in a <label>: do not re-click the button
+    const li = e.target.closest('li');
+    if (li) choose(items().indexOf(li));
+  };
+  list.onmousemove = (e) => { const li = e.target.closest('li'); if (li) setActive(items().indexOf(li)); };
+  wrap.onkeydown = (e) => {
+    if (e.key === 'Escape') { if (!list.hidden) { close(); e.stopPropagation(); } return; }
+    if (!['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    if (list.hidden) return open();
+    if (e.key === 'Enter' || e.key === ' ') return choose(active);
+    setActive(e.key === 'Home' ? 0 : e.key === 'End' ? sel.options.length - 1 : active + (e.key === 'ArrowDown' ? 1 : -1));
+  };
+  document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
+  sel.fsSync();
+}
+fancySelect($('tplSelect'));
 
 // ------------------------------------------------------------------ tabs
 document.querySelectorAll('.tab').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
@@ -50,6 +99,8 @@ async function loadTemplates(selectId) {
   const keep = selectId || sel.value || LS.get('tpl', 'default');
   sel.innerHTML = list.map((t) => `<option value="${t.id}">${esc(t.name)} (.${t.format})</option>`).join('');
   sel.value = list.some((t) => t.id === keep) ? keep : 'default';
+  sel.fsSync();
+  $('tplHint').hidden = list.length > 1;
   $('tplList').innerHTML = list.map((t) => `<tr>
     <td><b>${esc(t.name)}</b>${t.builtin ? ' <span class="muted small">(có sẵn)</span>' : ''}</td>
     <td>.${t.format}</td><td class="small">${esc(mappingText(t.mapping))}</td>
@@ -147,36 +198,113 @@ $('tplForm').onsubmit = async (e) => {
 // ------------------------------------------------------------------ convert
 $('tplSelect').onchange = (e) => LS.set('tpl', e.target.value);
 
+function toast(text, kind) {
+  const t = Object.assign(document.createElement('div'), { className: `toast ${kind || ''}`, textContent: text });
+  $('toasts').appendChild(t);
+  setTimeout(() => t.remove(), kind === 'err' ? 8000 : 4000);
+}
+
+// ---- choosing the PDF: the (invisible) file input covers the drop zone, so click and drop are native
+let LIMITS = { max_upload_mb: 50, max_active: 0, ttl_hours: 24 };
+const DROP_HINT = 'hoặc bấm để chọn tệp · bản có lớp chữ hoặc bản scan';
+function showFile() {
+  const f = $('pdfFile').files[0];
+  if (f && !/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') {
+    toast('Chỉ nhận tệp PDF.', 'err'); $('pdfFile').value = ''; return showFile();
+  }
+  if (f && f.size > LIMITS.max_upload_mb * 1048576) {
+    toast(`Tệp lớn hơn ${LIMITS.max_upload_mb} MB.`, 'err'); $('pdfFile').value = ''; return showFile();
+  }
+  $('drop').classList.toggle('has-file', !!f);
+  $('dropMain').textContent = f ? f.name : 'Kéo thả tệp PDF sao kê vào đây';
+  $('dropSub').textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · bấm để đổi tệp khác` : `${DROP_HINT} · tối đa ${LIMITS.max_upload_mb} MB`;
+}
+$('pdfFile').onchange = showFile;
+['dragenter', 'dragover'].forEach((ev) => $('drop').addEventListener(ev, () => $('drop').classList.add('over')));
+['dragleave', 'drop'].forEach((ev) => $('drop').addEventListener(ev, () => $('drop').classList.remove('over')));
+
+function uploadJob(form, onProgress) {          // XHR: fetch() cannot report upload progress
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', 'api/jobs');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      let body = null;
+      try { body = JSON.parse(x.responseText); } catch { /* not JSON */ }
+      if (x.status === 401) { location.href = './?auth=signin'; return reject(new Error('Phiên đăng nhập đã hết hạn')); }
+      if (x.status >= 200 && x.status < 300 && body) resolve(body);
+      else reject(new Error((body && body.detail) || `Lỗi ${x.status}`));
+    };
+    x.onerror = () => reject(new Error('Mất kết nối khi đang tải lên. Hãy thử lại.'));
+    x.send(new FormData(form));
+  });
+}
+
 $('upload').onsubmit = async (e) => {
   e.preventDefault();
+  const form = e.target;
+  $('upBtn').disabled = true; $('upstate').hidden = false; $('upbar').style.width = '0%';
   $('upmsg').textContent = 'Đang tải lên…';
   try {
-    const j = await api('api/jobs', { method: 'POST', body: new FormData(e.target) });
-    const f = e.target.file.files[0];
-    remember(j.id, f.name);
-    $('upmsg').textContent = '';
-    e.target.reset(); $('tplSelect').value = LS.get('tpl', 'default');
+    const j = await uploadJob(form, (f) => {
+      $('upbar').style.width = `${Math.round(f * 100)}%`;
+      $('upmsg').textContent = f < 1 ? `Đang tải lên ${Math.round(f * 100)}%` : 'Đã tải lên, đang đưa vào hàng đợi…';
+    });
+    form.reset(); showFile();
+    $('tplSelect').value = LS.get('tpl', 'default'); $('tplSelect').fsSync();
     openJob(j.id);
-  } catch (err) { $('upmsg').textContent = err.message; }
+    loadJobs();
+  } catch (err) { toast(err.message, 'err'); }
+  $('upBtn').disabled = false; $('upstate').hidden = true;
 };
 
-function remember(id, name) {
-  const list = JSON.parse(LS.get('jobs', '[]')).filter((x) => x.id !== id);
-  list.unshift({ id, name, t: Date.now() });
-  LS.set('jobs', JSON.stringify(list.slice(0, 8)));
-  renderRecent();
+// ---- the account's recent statements (kept on the server until they expire)
+const fmtAgo = (t) => {
+  const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60));
+  return m < 1 ? 'vừa xong' : m < 60 ? `${m} phút trước` : `${Math.round(m / 60)} giờ trước`;
+};
+function jobChip(j) {
+  if (j.state === 'queued') return ['wait', 'Đang chờ'];
+  if (j.state === 'running') return ['run', 'Đang xử lý'];
+  if (j.state === 'error') return ['err', 'Lỗi'];
+  return j.review_cells ? ['warn', `Cần kiểm tra ${j.review_cells} ô`] : ['ok', 'Xong'];
 }
-function renderRecent() {
-  const list = JSON.parse(LS.get('jobs', '[]'));
-  $('recent').innerHTML = list.length ? 'Gần đây: ' + list.map((x) =>
-    `<a href="#${x.id}" onclick="openJob('${x.id}');return false">${esc(x.name)}</a>`).join(' · ') : '';
+let jobsTimer = null;
+async function loadJobs() {
+  clearTimeout(jobsTimer);
+  let data;
+  try { data = await api('api/jobs'); } catch { return; }
+  LIMITS = { ...LIMITS, ...data };
+  if (!$('pdfFile').files[0]) showFile();
+  const list = data.jobs;
+  $('jobsBox').hidden = list.length === 0;
+  $('jobsNote').textContent = `Tự xoá sau ${data.ttl_hours} giờ`;
+  $('jobList').innerHTML = list.map((j) => {
+    const [cls, label] = jobChip(j);
+    const meta = [j.transactions != null && `${j.transactions} giao dịch`, j.template, fmtAgo(j.created_at)].filter(Boolean).join(' · ');
+    return `<li class="${j.id === jobId ? 'active' : ''}"><a href="#${j.id}" onclick="openJob('${j.id}');return false">
+      <span class="jname">${esc(j.filename || 'Sao kê')}</span><span class="jmeta muted small">${esc(meta)}</span>
+      <span class="chip ${cls}">${esc(label)}</span></a></li>`;
+  }).join('');
+  if (list.some((j) => j.state === 'queued' || j.state === 'running')) jobsTimer = setTimeout(loadJobs, 3000);
+}
+
+// the worker reports a fraction per stage; turn it into one bar that only moves forward
+const STAGE_SPAN = { start: [0.02, 0.02], requeued: [0, 0], analyze: [0.04, 0.04], ocr: [0.06, 0.7], parse: [0.74, 0.74],
+  fields: [0.82, 0.82], validate: [0.93, 0.93], done: [1, 1] };
+function overall(st) {
+  const [from, to] = STAGE_SPAN[st.stage] || [0, 0];
+  return from + (to - from) * (st.progress || 0);
 }
 
 window.openJob = (id) => {
   jobId = id; result = null; preview = null;
   location.hash = id;
-  $('job').hidden = false; $('progress').hidden = false; $('dl').hidden = true;
+  $('job').hidden = false; $('progress').hidden = false; $('progress').classList.remove('err'); $('dl').hidden = true;
   $('review').hidden = true; $('previewCard').hidden = true; $('checks').innerHTML = '';
+  $('jobTitle').textContent = 'Đang mở…'; $('jobMeta').textContent = ''; $('pbar').style.width = '0%'; $('pmsg').textContent = '';
+  document.querySelectorAll('#jobList li').forEach((li) => li.classList.toggle('active', li.querySelector('a').hash === `#${id}`));
+  $('job').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   poll();
 };
 
@@ -184,15 +312,26 @@ async function poll() {
   const id = jobId;
   let st;
   try { st = await api(`api/jobs/${id}`); } catch (err) {
-    $('jobTitle').textContent = 'Không tìm thấy kết quả (đã hết hạn hoặc bị xoá)'; $('progress').hidden = true; return;
+    if (id !== jobId) return;
+    $('jobTitle').textContent = 'Không tìm thấy kết quả (đã hết hạn hoặc đã xoá)'; $('progress').hidden = true; return;
   }
   if (id !== jobId) return;
   $('jobTitle').textContent = st.filename || 'Sao kê';
   $('jobMeta').textContent = `Template: ${st.template || ''}`;
-  $('pbar').style.width = `${Math.round((st.progress || 0) * 100)}%`;
-  $('pmsg').textContent = st.state === 'error' ? `Lỗi: ${st.error}` : (st.message || 'Đang chờ…');
-  if (st.state === 'done') { $('progress').hidden = true; return loadJob(); }
-  if (st.state !== 'error') setTimeout(poll, 1500);
+  if (st.state === 'done') { $('progress').hidden = true; loadJobs(); return loadJob(); }
+  if (st.state === 'error') {
+    $('progress').classList.add('err'); $('pbar').style.width = '100%';
+    $('pmsg').textContent = `Không xử lý được: ${st.error}`;
+    loadJobs(); return;
+  }
+  if (st.state === 'queued') {
+    $('pbar').style.width = '2%';
+    $('pmsg').textContent = st.queue_ahead > 0 ? `Đang chờ đến lượt: còn ${st.queue_ahead} tệp phía trước.` : 'Đang chờ đến lượt…';
+  } else {
+    $('pbar').style.width = `${Math.round(overall(st) * 100)}%`;
+    $('pmsg').textContent = `${st.message || 'Đang xử lý…'} Bạn có thể đóng trang, kết quả vẫn được giữ lại.`;
+  }
+  setTimeout(poll, st.state === 'queued' ? 2000 : 1200);
 }
 
 async function loadJob() {
@@ -234,7 +373,8 @@ function renderCards() {
       <img src="api/jobs/${jobId}/crops/${t.stt}_${cell}.png" alt="Ảnh gốc" onclick="showCell(${t.stt}, '${cell}')"
         onerror="this.replaceWith(Object.assign(document.createElement('a'),{href:'#',className:'small',textContent:'Xem trên trang gốc',onclick:()=>{showCell(${t.stt},'${cell}');return false}}))">
       <div class="row">
-        <input value="${esc(cellValue(t, cell))}" data-stt="${t.stt}" data-cell="${cell}">
+        <input value="${esc(cellValue(t, cell))}" data-stt="${t.stt}" data-cell="${cell}"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();confirmCell(${t.stt}, '${cell}')}">
         <button onclick="confirmCell(${t.stt}, '${cell}')">Xác nhận</button>
       </div>
       ${sug !== undefined && sug !== null ? `<div class="note">Giá trị đang điền là đề xuất: ${fmt(sug)}</div>` : ''}
@@ -301,26 +441,40 @@ window.confirmCell = async (stt, cell) => {
   let value = input.value.trim();
   if (MONEY.has(cell)) value = value.replace(/[^\d]/g, '');
   if ((cell === 'booking_date' || cell === 'value_date') && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
-    alert('Ngày theo dạng dd/mm/yyyy'); return;
+    toast('Ngày theo dạng dd/mm/yyyy.', 'err'); input.focus(); return;
   }
-  await api(`api/jobs/${jobId}/corrections`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ corrections: [{ stt, cell, value }] }) });
+  try {
+    await api(`api/jobs/${jobId}/corrections`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ corrections: [{ stt, cell, value }] }) });
+  } catch (err) { return toast(err.message, 'err'); }
   await loadJob();
+  loadJobs();
+  const next = document.querySelector('#cards input');           // straight to the next cell to check
+  if (next) next.focus(); else toast('Đã kiểm tra hết các ô.');
 };
 
 $('del').onclick = async () => {
-  if (!confirm('Xoá kết quả và ảnh trang khỏi máy chủ?')) return;
-  await api(`api/jobs/${jobId}`, { method: 'DELETE' });
-  const list = JSON.parse(LS.get('jobs', '[]')).filter((x) => x.id !== jobId);
-  LS.set('jobs', JSON.stringify(list));
-  $('job').hidden = true; location.hash = ''; renderRecent();
+  if (!confirm('Xoá kết quả và ảnh trang của tệp này khỏi máy chủ?')) return;
+  try { await api(`api/jobs/${jobId}`, { method: 'DELETE' }); } catch (err) { return toast(err.message, 'err'); }
+  jobId = null; $('job').hidden = true; history.replaceState(null, '', location.pathname);
+  toast('Đã xoá dữ liệu của tệp.');
+  loadJobs();
 };
 
 // ------------------------------------------------------------------ init
+fetch('auth/status').then((r) => r.json()).then((s) => {
+  if (!s.user) return;
+  $('userName').textContent = s.user.name || s.user.email || '';
+  $('userName').title = s.user.email || '';
+  if (s.user.picture) { $('userPic').src = s.user.picture; $('userPic').hidden = false; }
+  document.querySelector('#user form').hidden = s.user.via !== 'google';
+  $('user').hidden = false;
+}).catch(() => { /* header stays without the account chip */ });
+
 (async () => {
   SOURCES = await api('api/templates/sources');
   await loadTemplates();
-  renderRecent();
+  loadJobs();
   const h = location.hash.slice(1);
   if (/^[0-9a-f]{32}$/.test(h)) openJob(h);
 })();

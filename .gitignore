@@ -8,3 +8,6 @@ tests/fixtures/*.pdf
 .env
 .venv/
 *.log
+.env.*
+!.env.example
+.venv-check/

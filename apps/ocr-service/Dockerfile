@@ -23,5 +23,5 @@ COPY . .
 RUN useradd -m -u 1000 app || true && mkdir -p /data && chown -R 1000:1000 /data /app
 USER 1000
 ENV DATA_DIR=/data PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
-EXPOSE 8000
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+EXPOSE 8100
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8100"]
