@@ -222,7 +222,7 @@ func (a *App) gate(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized) // no Basic prompt on top of the Google button
 			return
 		}
-		w.Header().Set("WWW-Authenticate", `Basic realm="Khop"`)
+		w.Header().Set("WWW-Authenticate", `Basic realm="VERA"`)
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 }
