@@ -67,6 +67,10 @@ class Pipeline:
         info = pdf_parser.analyze(pdf_path, password)
         n_pages = len(info)
         kinds = {p['kind'] for p in info}
+        if 'scan' in kinds and not self.s.allow_scan:
+            n_scan = sum(1 for p in info if p['kind'] == 'scan')
+            raise ValueError(f'Tệp có {n_scan}/{n_pages} trang là bản scan (ảnh, không có lớp chữ). Máy chủ này chỉ đọc '
+                             'PDF có lớp chữ: hãy tải sao kê dạng PDF xuất trực tiếp từ ngân hàng (bôi đen được chữ).')
         source_type = 'mixed' if len(kinds) > 1 else kinds.pop()
 
         # 2. render + OCR / text layer

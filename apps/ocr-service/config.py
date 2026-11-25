@@ -29,6 +29,9 @@ class Settings:
     # RapidOCR shrinks a page to this many pixels (longest side) before text detection: lower = less
     # memory (2000: ~1 GB per A4 page at 300 DPI, 1280: ~0.6 GB), too low misses small print
     ocr_max_side: int = field(default_factory=lambda: int(_env('OCR_MAX_SIDE', '2000')))
+    # 0 = refuse scanned pages at once (small servers: OCR needs ~0.6-1 GB per page and takes minutes on
+    # a fraction of a CPU); text-layer PDFs still work
+    allow_scan: bool = field(default_factory=lambda: _env('OCR_ALLOW_SCAN', '1') != '0')
     # a job whose process (and its Tesseract children) uses more memory than this is stopped and fails
     # with a clear message instead of the server running out of memory. 0 = no limit.
     ocr_max_rss_mb: int = field(default_factory=lambda: int(_env('OCR_MAX_RSS_MB', '0')))

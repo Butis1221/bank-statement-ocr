@@ -103,7 +103,9 @@ CLI trả mã thoát `0` khi mọi kiểm tra đạt, `2` khi còn ô cần ngư
 `MAX_UPLOAD_MB` (50), `MAX_ACTIVE_JOBS` (3 tệp đang chờ mỗi tài khoản), `MAX_QUEUE` (200), `INTERNAL_TOKEN` (khoá giữa API và worker),
 `DATABASE_URL` (Postgres cho template và hàng đợi; bắt buộc), `APP_PASSWORD` (mật khẩu quản trị cho `/app` và API, user `admin`; trống = không đặt),
 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (đăng nhập bằng Google), `ALLOWED_EMAILS` (email / @tên-miền được phép; trống = mọi tài khoản),
-`PUBLIC_URL`, `SESSION_SECRET`, `SESSION_DAYS` (30), `CONTACT_EMAIL`. Mỗi tài khoản Google chỉ thấy template và job của mình; xem `apps/api/auth.go`.
+`PUBLIC_URL`, `SESSION_SECRET`, `SESSION_DAYS` (30), `CONTACT_EMAIL`, `APP_PASSWORD_SHA256` (mật khẩu quản trị dưới dạng SHA-256).
+Máy chủ nhỏ: `OCR_MAX_RSS_MB` (bộ nhớ tối đa cho một tệp, vượt thì tệp bị dừng với thông báo rõ ràng thay vì sập server),
+`OCR_JOB_TIMEOUT` (3600 s), `OCR_MAX_SIDE` (2000; 1280 tốn ~60% bộ nhớ OCR), `OCR_ALLOW_SCAN` (0 = từ chối bản scan ngay). Mỗi tài khoản Google chỉ thấy template và job của mình; xem `apps/api/auth.go`.
 
 ## Nguyên tắc kiểm tra (validators/)
 

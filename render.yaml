@@ -42,6 +42,8 @@ services:
         value: "1"
       - key: OCR_MAX_SIDE
         value: "1280"
+      - key: OCR_ALLOW_SCAN          # 0: scanned PDFs are refused at once with a clear message
+        value: "0"                   # (on 512 MB / 0.1 CPU they would be stopped after ~9 min anyway)
       - key: OMP_NUM_THREADS
         value: "1"
       - key: MALLOC_ARENA_MAX

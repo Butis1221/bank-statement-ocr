@@ -234,9 +234,53 @@ Bản scan chậm hơn nhiều (~10–20 s/trang mỗi worker) và chưa đượ
 | Một container duy nhất (`deploy/single/Dockerfile`) + Postgres ngoài (Supabase / Neon) | Tuỳ nơi chạy | Cho host chỉ chạy được 1 container và **cho CPU chạy nền** |
 | Google Cloud Run / Azure Container Apps (gói free) | Chưa | CPU chỉ chạy trong lúc có request nên worker chờ hàng đợi không hoạt động; đĩa không dùng chung giữa các service. Cần sửa thiết kế (OCR chạy trong request + lưu tệp ở object storage) |
 | Hugging Face Spaces | Không còn free | Docker Space yêu cầu gói PRO |
-| Render, Koyeb, Railway (gói free) | Không | 512 MB RAM / 0,1 CPU, không đủ cho OCR |
+| **Render free + Neon free** (đã deploy thử, xem 10b) | Có, cho **PDF có lớp chữ** | 512 MB RAM / 0,1 CPU, ngủ sau 15 phút. Bản scan bị dừng có kiểm soát vì cần ~0,6–1 GB/trang; server không sập |
+| Koyeb, Railway (gói free) | Không | 512 MB RAM, không có worker nền (Koyeb đang đóng gói free) |
 
 Mọi phương án ngoài “máy của bạn” đều đưa dữ liệu tài chính cá nhân ra máy chủ ở nước ngoài: cần xem nghĩa vụ chuyển dữ liệu qua biên giới trước khi chọn.
+
+### 10b. Render free + Neon free (không cần thẻ)
+
+Cả app chạy trong **một** web service free của Render (`deploy/single/Dockerfile`: API Go + worker Python), Postgres ở Neon free.
+Cấu hình nằm sẵn trong `render.yaml` (Blueprint): giới hạn bộ nhớ mỗi tệp `OCR_MAX_RSS_MB=380`, 1 luồng OCR, `OCR_MAX_SIDE=1280`,
+tệp tối đa 20 MB, mỗi tài khoản tối đa 2 tệp chờ.
+
+1. **Neon** (neon.tech, đăng nhập Google) → *New project*, region *AWS Asia Pacific 1 (Singapore)* → *Connect* → bật *Connection pooling* →
+   copy chuỗi kết nối, **bỏ** `&channel_binding=require` ở cuối (giữ `?sslmode=require`).
+2. **Code lên GitHub** mà Render đọc được: repo phải thuộc tài khoản GitHub đã nối với Render (repo của người khác thì chủ repo phải cài Render GitHub App).
+3. **Render** (render.com, đăng nhập Google) → *New → Blueprint* → chọn repo → Render đọc `render.yaml` và hỏi 2 giá trị:
+   `DATABASE_URL` (chuỗi Neon ở bước 1) và `GOOGLE_CLIENT_SECRET`. 🛑 Người dùng tự dán. Các khoá còn lại Render tự sinh.
+   Mật khẩu quản trị: hoặc đọc `APP_PASSWORD` trong tab *Environment*, hoặc đặt `APP_PASSWORD_SHA256` = SHA-256 của một mật khẩu bạn tự giữ
+   (`printf %s 'mật-khẩu' | shasum -a 256`), để mật khẩu không nằm trong cấu hình.
+4. **Google**: thêm `https://<tên-service>.onrender.com/auth/google/callback` vào *Authorized redirect URIs*; ở *Branding* điền trang chủ,
+   `/privacy`, `/terms` trên địa chỉ onrender.com → *Audience → Publish app* để mọi tài khoản Google đăng nhập được
+   (`onrender.com` nằm trong Public Suffix List nên `<tên-service>.onrender.com` được dùng làm authorized domain).
+5. Kiểm tra: `scripts/smoke_test.py https://<tên-service>.onrender.com --password … --require-postgres` → `23/23 PASS`,
+   rồi `scripts/cloud_bench.py https://<tên-service>.onrender.com --password … --scan` để đo.
+
+**Kết quả đo ngày 25/11/2026** (`scripts/cloud_bench.py`, đo từ máy ở Việt Nam tới Render Singapore, dữ liệu giả lập):
+
+| Phép đo | Kết quả |
+|---|---|
+| Độ trễ `/health`, trang chủ | p50 ≈ 90–100 ms, p95 ≈ 100–170 ms |
+| PDF có lớp chữ, 1 trang (30 giao dịch) | xong sau 8 s, bộ nhớ đỉnh 100 MB |
+| PDF có lớp chữ, 10 trang (300 giao dịch) | xong sau 23 s, 107 MB |
+| PDF có lớp chữ, 30 trang (900 giao dịch) | xong sau 57 s, 127 MB |
+| Bản scan, 1 trang | bị dừng sau 554 s khi chạm 394 MB (giới hạn 380 MB); server vẫn chạy. Vì vậy `render.yaml` đặt `OCR_ALLOW_SCAN=0` để từ chối bản scan ngay |
+| 30 trình duyệt cùng hỏi trạng thái + trang chủ trong lúc xử lý 1 tệp 10 trang | 48 yêu cầu/s, 0 lỗi, p50 100 ms, p95 193 ms; nhưng tệp 10 trang mất 61 s thay vì 23 s (0,1 CPU dùng chung) |
+| 5 tệp tải lên cùng lúc từ 1 tài khoản | nhận 2, từ chối 3 với HTTP 429 (`MAX_ACTIVE_JOBS=2`) |
+| Lần mở đầu tiên sau khi ngủ | __COLD_START__ |
+
+Kết luận: Render free dùng được cho **PDF xuất từ ngân hàng** (có lớp chữ) với vài người dùng; **không** dùng được cho bản scan.
+Muốn đọc bản scan cần máy ≥ 1–2 GB RAM và 1–2 CPU (máy của bạn, Oracle Always Free, hoặc gói trả phí).
+
+Lưu ý gói free:
+- **Ngủ sau 15 phút** không có truy cập; lần mở đầu tiên sau đó mất thêm thời gian để thức dậy (xem bảng đo). Job đang chạy vẫn tiếp tục
+  khi trình duyệt còn mở trang (trang hỏi trạng thái mỗi giây); đóng trang lâu hơn 15 phút thì job có thể bị dừng và được đưa lại hàng đợi khi service thức dậy.
+- **750 giờ chạy/tháng cho cả workspace**: nhiều service free trong cùng workspace dùng chung quota này.
+- Đĩa không bền: kết quả mất khi service khởi động lại hoặc deploy (template vẫn còn trong Neon).
+- Neon free: 100 CU-giờ/tháng/project; compute tự ngủ sau 5 phút không có truy vấn, nên chỉ tốn khi Render đang thức.
+- Biểu đồ RAM/CPU của Render chỉ có ở gói trả phí; bộ nhớ đỉnh mỗi tệp được ghi trong `summary.worker.peak_rss_mb` của job.
 
 ## 11. Tham chiếu nhanh
 

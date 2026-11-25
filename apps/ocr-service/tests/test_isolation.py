@@ -92,6 +92,17 @@ def test_errors_reach_the_user(job, monkeypatch):
     assert 'Không tìm thấy tệp' in q.failed
 
 
+def test_scans_can_be_refused_at_once(job, monkeypatch, tmp_path):
+    from make_statement import make_scanned
+    job_id, d = job
+    make_scanned(d / 'input.pdf', tmp_path / 'scan.pdf')
+    (tmp_path / 'scan.pdf').replace(d / 'input.pdf')
+    monkeypatch.setenv('OCR_ALLOW_SCAN', '0')                       # read by the job process
+    q = FakeQueue()
+    main.run_claimed(q, {'id': job_id})
+    assert q.finished is None and 'bản scan' in q.failed and 'lớp chữ' in q.failed
+
+
 def test_a_job_over_the_memory_limit_fails_with_a_clear_message(job, monkeypatch):
     job_id, _ = job
     monkeypatch.setattr(main.settings, 'ocr_max_rss_mb', 30)     # far below what the pipeline needs
