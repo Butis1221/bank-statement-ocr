@@ -142,7 +142,9 @@ ol { padding: 0; list-style: none; }
 /* ============================== HOW ============================== */
 h2 { font-size: clamp(28px, 3.3vw, 50px); line-height: 1.12; font-weight: 700; letter-spacing: -.035em; text-wrap: balance; }
 h3 { font-size: 21px; font-weight: 600; letter-spacing: -.02em; line-height: 1.3; }
-.how { padding: 120px 0 40px; border-top: 1px solid var(--line); }
+/* the next section sits above the stage: scrolling tucks the page under its edge instead of over its text */
+.how { position: relative; z-index: 5; background: var(--bg); padding: 120px 0 40px; border-top: 1px solid var(--line); }
+.ledger { position: relative; z-index: 5; background: var(--bg); }
 .how-in { display: grid; grid-template-columns: 5fr 7fr; gap: 72px; align-items: start; }
 .how-head { position: sticky; top: 104px; }
 .how-head p { margin-top: 22px; color: #b9beb4; font-size: 17px; max-width: 26em; }
