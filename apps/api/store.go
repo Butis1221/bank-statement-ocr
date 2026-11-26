@@ -70,6 +70,25 @@ type Store interface {
 	RemoteWorkers(ctx context.Context) (registered, awake int, err error)
 	OldestQueued(ctx context.Context) (float64, error)
 	JobInfo(ctx context.Context, id string) (state, needs string, err error)
+
+	// who uses the app (the Quản trị tab): sign-ins and the jobs still in the history
+	SeenUser(ctx context.Context, email, name, picture string, signIn bool) error
+	Users(ctx context.Context) ([]UserRow, error)
+	JobsBrief(ctx context.Context) ([]JobBrief, error)
+}
+
+// UserRow is one Google account that signed in (kept while the app runs; deleted on request).
+type UserRow struct {
+	Email, Name, Picture string
+	FirstSeen, LastSeen  float64
+	Logins               int
+}
+
+// JobBrief is what the usage figures need from a job (no file names, no statement content).
+type JobBrief struct {
+	Owner, State string
+	Summary      json.RawMessage
+	CreatedAt    float64
 }
 
 type WakeTarget struct{ ID, URL string }
@@ -109,6 +128,11 @@ ALTER TABLE jobs ADD COLUMN IF NOT EXISTS needs TEXT;
 CREATE TABLE IF NOT EXISTS workers (
   id TEXT PRIMARY KEY, scan BOOLEAN NOT NULL DEFAULT TRUE, wake_url TEXT, host TEXT,
   registered_at DOUBLE PRECISION, active_at DOUBLE PRECISION, wake_ok_at DOUBLE PRECISION);
+
+-- Google accounts that signed in: for the owner's Quản trị tab (who uses the app, since when)
+CREATE TABLE IF NOT EXISTS users (
+  email TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '',
+  first_seen DOUBLE PRECISION NOT NULL, last_seen DOUBLE PRECISION NOT NULL, logins INT NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS job_results (
   job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
@@ -380,4 +404,53 @@ func (s *pgStore) JobInfo(ctx context.Context, id string) (state, needs string, 
 		return "", "", nil
 	}
 	return
+}
+
+func (s *pgStore) SeenUser(ctx context.Context, email, name, picture string, signIn bool) error {
+	n := 0
+	if signIn {
+		n = 1
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO users (email, name, picture, first_seen, last_seen, logins) VALUES ($1,$2,$3,$4,$4,$5)
+		ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, picture = EXCLUDED.picture, last_seen = EXCLUDED.last_seen,
+		logins = users.logins + EXCLUDED.logins`, email, name, picture, nowSec(), n)
+	return err
+}
+
+func (s *pgStore) Users(ctx context.Context) ([]UserRow, error) {
+	rows, err := s.db.Query(ctx, `SELECT email, name, picture, first_seen, last_seen, logins FROM users ORDER BY last_seen DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserRow{}
+	for rows.Next() {
+		var u UserRow
+		if err := rows.Scan(&u.Email, &u.Name, &u.Picture, &u.FirstSeen, &u.LastSeen, &u.Logins); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *pgStore) JobsBrief(ctx context.Context) ([]JobBrief, error) {
+	rows, err := s.db.Query(ctx, `SELECT owner, state, COALESCE(summary,''), created_at FROM jobs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []JobBrief{}
+	for rows.Next() {
+		var j JobBrief
+		var sum string
+		if err := rows.Scan(&j.Owner, &j.State, &sum, &j.CreatedAt); err != nil {
+			return nil, err
+		}
+		if sum != "" {
+			j.Summary = json.RawMessage(sum)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }

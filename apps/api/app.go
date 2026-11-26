@@ -28,6 +28,7 @@ type App struct {
 	wake     waker
 
 	pages map[string][]byte // public pages with the settings filled in: landing, privacy, terms
+	seen  sync.Map          // e-mail -> time of the last "last seen" write (see noteActivity)
 }
 
 func newApp(cfg Config, store Store, ocr *OCR) *App {
@@ -114,6 +115,7 @@ func (a *App) handler() http.Handler {
 
 	mux.HandleFunc("POST /api/jobs", a.createJob)
 	mux.HandleFunc("GET /api/jobs", a.listJobs)
+	mux.HandleFunc("GET /api/admin/usage", a.adminUsage)
 	mux.HandleFunc("GET /api/jobs/{id}", a.getJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", a.deleteJob)
 	mux.HandleFunc("GET /api/jobs/{id}/result", a.jobFile("result.json"))

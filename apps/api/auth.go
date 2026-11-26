@@ -199,6 +199,40 @@ func (a *App) identify(r *http.Request) *User {
 	return nil
 }
 
+// isAdmin: the admin password, or a Google account listed in ADMIN_EMAILS.
+func (a *App) isAdmin(u *User) bool {
+	if u == nil {
+		return false
+	}
+	if u.Via == "password" {
+		return true
+	}
+	for _, e := range strings.Split(a.cfg.AdminEmails, ",") {
+		if e = strings.TrimSpace(e); e != "" && e == strings.ToLower(u.Email) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteActivity keeps "last seen" of signed-in accounts, at most one write per account every 10 minutes.
+func (a *App) noteActivity(u *User) {
+	if u.Via != "google" || u.Email == "" {
+		return
+	}
+	if t, ok := a.seen.Load(u.Email); ok && time.Since(t.(time.Time)) < 10*time.Minute {
+		return
+	}
+	a.seen.Store(u.Email, time.Now())
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := a.store.SeenUser(ctx, u.Email, u.Name, u.Picture, false); err != nil {
+			log.Printf("activity not recorded: %v", err)
+		}
+	}()
+}
+
 // gate: the app (/app) and the whole API need a Google session or the admin password.
 func (a *App) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +240,7 @@ func (a *App) gate(next http.Handler) http.Handler {
 		u := a.identify(r)
 		if u != nil {
 			r = r.WithContext(context.WithValue(r.Context(), userKey, u))
+			a.noteActivity(u)
 		}
 		open := p == "/" || p == "/health" || p == "/privacy" || p == "/terms" || p == "/favicon.ico" ||
 			strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/auth/") ||
@@ -358,7 +393,7 @@ func (a *App) authStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"google": a.googleEnabled(), "password": a.adminPasswordSet(),
-		"required": a.authRequired(), "user": a.identify(r), "scan": scan})
+		"required": a.authRequired(), "user": a.identify(r), "scan": scan, "admin": a.isAdmin(a.identify(r))})
 }
 
 func (a *App) googleLogin(w http.ResponseWriter, r *http.Request) {
@@ -421,6 +456,11 @@ func (a *App) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ttl := time.Duration(a.cfg.SessionDays * float64(24*time.Hour))
 	a.setCookie(w, r, sessionCookie, a.sign("session", map[string]any{"e": email, "n": name, "p": picture}, ttl), int(ttl.Seconds()))
+	pic, _ := picture.(string)
+	if err := a.store.SeenUser(r.Context(), email, name, pic, true); err != nil {
+		log.Printf("sign-in not recorded: %v", err) // never blocks the sign-in itself
+	}
+	a.seen.Store(email, time.Now())
 	a.clearCookie(w, r, stateCookie)
 	redirect(w, "../../app")
 }

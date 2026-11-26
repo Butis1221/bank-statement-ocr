@@ -116,8 +116,10 @@ function showTab(name) {
   $('tab-convert').hidden = name !== 'convert';
   $('tab-history').hidden = name !== 'history';
   $('tab-templates').hidden = name !== 'templates';
+  $('tab-admin').hidden = name !== 'admin';
   if (name === 'templates') loadTemplates();
   if (name === 'history') loadHistory(true);
+  if (name === 'admin') loadAdmin();
 }
 window.showTab = showTab;
 
@@ -664,6 +666,54 @@ window.confirmCell = async (stt, cell) => {
 $('del').onclick = () => deleteJobConfirmed(jobId, $('jobTitle').textContent);
 $('cardsMore').onclick = () => { cardsShown += 8; renderCards(); };
 
+// ------------------------------------------------------------------ Quản trị: who uses the app (ADMIN_EMAILS only)
+const adm = { users: [], q: '' };
+const fmtDay = (t) => { if (!t) return '—'; const d = new Date(t * 1000); return `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}`; };
+async function loadAdmin() {
+  let data;
+  try { data = await api('api/admin/usage'); } catch (err) { toast(err.message, 'err'); return; }
+  const T = data.totals || {};
+  const tile = (n, label, sub) => `<div class="tile"><b>${fmt(n || 0)}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  $('admTiles').innerHTML = [
+    tile(T.users, 'Tài khoản', `${fmt(T.new_7d || 0)} mới trong 7 ngày`),
+    tile(T.active_7d, 'Hoạt động 7 ngày', 'đăng nhập hoặc chuyển đổi'),
+    tile(T.jobs_today, 'Sao kê hôm nay', `${fmt(T.jobs_7d || 0)} trong 7 ngày`),
+    tile(T.jobs_30d, 'Sao kê 30 ngày', `${fmt(T.pages_30d || 0)} trang`),
+    tile(T.failed_30d, 'Lỗi 30 ngày', T.jobs_30d ? `${Math.round(100 * (T.failed_30d || 0) / T.jobs_30d)}% số tệp` : ''),
+  ].join('');
+  const days = data.days || [];
+  const max = Math.max(1, ...days.map((d) => d.jobs));
+  $('admBars').innerHTML = days.map((d) => {
+    const [y, m, dd] = d.day.split('-');
+    return `<i style="--h:${(d.jobs / max) * 100}%" class="${d.jobs ? '' : 'zero'}" title="${dd}/${m}/${y}: ${d.jobs} sao kê · ${d.users} người"></i>`;
+  }).join('');
+  $('admBars').setAttribute('aria-label', `Số sao kê mỗi ngày trong 30 ngày, nhiều nhất ${max} một ngày`);
+  if (days.length) { const [y, m, dd] = days[0].day.split('-'); $('admFrom').textContent = `${dd}/${m}`; }
+  $('admNote').textContent = `Ai đã đăng nhập và dùng VERA đến đâu. Số sao kê tính trên lịch sử đang lưu (${LIMITS.history_days || data.history_days || 90} ngày); ` +
+    'lượt đăng nhập được ghi từ khi có mục này. Chỉ quản trị viên thấy mục này.';
+  adm.users = data.users || [];
+  drawAdmin();
+}
+function drawAdmin() {
+  const q = fold(adm.q);
+  const rows = adm.users.filter((u) => !q || fold(`${u.name} ${u.email}`).includes(q));
+  $('admCount').textContent = `· ${rows.length}${rows.length !== adm.users.length ? ` / ${adm.users.length}` : ''}`;
+  $('admEmpty').hidden = rows.length > 0;
+  $('admEmpty').textContent = adm.q ? `Không có tài khoản nào khớp “${adm.q}”.` : 'Chưa có ai đăng nhập.';
+  $('admTable').hidden = rows.length === 0;
+  $('admTable').querySelector('tbody').innerHTML = rows.map((u) => {
+    const who = u.email ? esc(u.email) : '(mật khẩu admin)';
+    const pic = u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : `<span class="ph">${esc((u.name || u.email || 'A')[0].toUpperCase())}</span>`;
+    return `<tr><td><div class="who">${pic}<div><b>${esc(u.name && u.name !== u.email ? u.name : (u.email ? u.email.split('@')[0] : 'admin'))}</b><span class="muted small">${who}</span></div></div></td>
+      <td class="small">${fmtDay(u.first_seen)}</td><td class="small">${u.last_seen ? esc(fmtWhen(u.last_seen)) : '—'}</td>
+      <td class="r">${fmt(u.logins)}</td><td class="r">${fmt(u.jobs)}${u.scans ? `<span class="muted small"> · ${u.scans} scan</span>` : ''}</td>
+      <td class="r">${fmt(u.pages)}</td><td class="r">${fmt(u.transactions)}</td><td class="r ${u.failed ? 'bad' : ''}">${fmt(u.failed)}</td>
+      <td class="small">${esc((u.banks || []).join(', ')) || '—'}</td></tr>`;
+  }).join('');
+}
+let admTimer = null;
+$('admSearch').oninput = (e) => { clearTimeout(admTimer); admTimer = setTimeout(() => { adm.q = e.target.value.trim(); drawAdmin(); }, 120); };
+
 // ------------------------------------------------------------------ init
 fetch('auth/status').then((r) => r.json()).then((s) => {
   if (!s.user) return;
@@ -672,6 +722,7 @@ fetch('auth/status').then((r) => r.json()).then((s) => {
   if (s.user.picture) { $('userPic').src = s.user.picture; $('userPic').hidden = false; }
   document.querySelector('#user form').hidden = s.user.via !== 'google';
   $('user').hidden = false;
+  $('adminTab').hidden = !s.admin;
 }).catch(() => { /* header stays without the account chip */ });
 
 (async () => {

@@ -24,6 +24,8 @@ services:
         value: 625113230276-u4l94tk5onp5ipm4nkoevlq78i39nltm.apps.googleusercontent.com
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      - key: ADMIN_EMAILS            # Google accounts that see the Quản trị tab (comma separated); set in the dashboard
+        sync: false
       - key: APP_PASSWORD            # admin password (user "admin"); read it in the Environment tab
         generateValue: true
       - key: APP_PASSWORD_SHA256     # a second admin password, stored only as its SHA-256 (not reversible)

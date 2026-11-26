@@ -35,10 +35,11 @@ type memStore struct {
 	jobs        map[string]*Job
 	wakeTargets []WakeTarget
 	wokeOK      []string
+	users       map[string]*UserRow
 }
 
 func newMemStore() *memStore {
-	return &memStore{templates: map[string]*Template{}, owners: map[string]string{}, jobs: map[string]*Job{}}
+	return &memStore{templates: map[string]*Template{}, owners: map[string]string{}, jobs: map[string]*Job{}, users: map[string]*UserRow{}}
 }
 
 func (s *memStore) Ping(context.Context) error { return nil }
@@ -241,6 +242,41 @@ func (s *memStore) OldestQueued(context.Context) (float64, error) {
 		}
 	}
 	return t, nil
+}
+
+func (s *memStore) SeenUser(_ context.Context, email, name, picture string, signIn bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[email]
+	if !ok {
+		u = &UserRow{Email: email, FirstSeen: nowSec()}
+		s.users[email] = u
+	}
+	u.Name, u.Picture, u.LastSeen = name, picture, nowSec()
+	if signIn {
+		u.Logins++
+	}
+	return nil
+}
+
+func (s *memStore) Users(context.Context) ([]UserRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []UserRow{}
+	for _, u := range s.users {
+		out = append(out, *u)
+	}
+	return out, nil
+}
+
+func (s *memStore) JobsBrief(context.Context) ([]JobBrief, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []JobBrief{}
+	for _, j := range s.jobs {
+		out = append(out, JobBrief{Owner: j.Owner, State: j.State, Summary: j.Summary, CreatedAt: j.CreatedAt})
+	}
+	return out, nil
 }
 
 func (s *memStore) JobInfo(_ context.Context, id string) (string, string, error) {
@@ -927,4 +963,58 @@ func TestRemoteWorkerFlow(t *testing.T) {
 	}
 	resp, _ = g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil)
 	want(t, resp.StatusCode == 401, "user without token: %d", resp.StatusCode)
+}
+
+// ------------------------------------------------------------------ Quản trị: who uses the app
+
+func TestAdminUsage(t *testing.T) {
+	g := newRig(t, func(c *Config) { withGoogle(c); c.AdminEmails = "boss@example.com" })
+	user, boss := g.client(), g.client()
+	g.signIn(user, "an@example.com", nil)
+	g.signIn(user, "an@example.com", nil) // signs in twice
+	g.signIn(boss, "Boss@Example.com", nil)
+
+	// a normal account: no admin flag, no figures
+	_, body := g.do(user, "GET", "/auth/status", nil)
+	want(t, decode(t, body)["admin"] == false, "user is not admin: %s", body)
+	resp, _ := g.do(user, "GET", "/api/admin/usage", nil)
+	want(t, resp.StatusCode == 403, "user gets 403: %d", resp.StatusCode)
+
+	// the account converts a statement
+	b, ct := upload(nil, "a.pdf", []byte("%PDF-1.7"))
+	_, out := g.do(user, "POST", "/api/jobs", b, "Content-Type", ct)
+	id := decode(t, out)["id"].(string)
+	g.store.mu.Lock()
+	g.store.jobs[id].State = "done"
+	g.store.jobs[id].Summary = json.RawMessage(`{"pages":27,"transactions":844,"source_type":"scan","bank":"Sacombank"}`)
+	g.store.mu.Unlock()
+
+	_, body = g.do(boss, "GET", "/auth/status", nil)
+	want(t, decode(t, body)["admin"] == true, "ADMIN_EMAILS account is admin: %s", body)
+	resp, body = g.do(boss, "GET", "/api/admin/usage", nil)
+	want(t, resp.StatusCode == 200, "admin usage: %d %s", resp.StatusCode, body)
+	var u struct {
+		Users  []userUsage    `json:"users"`
+		Days   []dayUsage     `json:"days"`
+		Totals map[string]int `json:"totals"`
+	}
+	_ = json.Unmarshal([]byte(body), &u)
+	var an *userUsage
+	for i := range u.Users {
+		if u.Users[i].Email == "an@example.com" {
+			an = &u.Users[i]
+		}
+	}
+	want(t, an != nil && an.Logins == 2 && an.Jobs == 1 && an.Done == 1 && an.Pages == 27 && an.Transactions == 844 &&
+		an.Scans == 1 && len(an.Banks) == 1 && an.Name == "An Nguyễn", "an: %+v", an)
+	want(t, u.Totals["users"] == 2 && u.Totals["jobs_today"] == 1 && u.Totals["pages_30d"] == 27 && len(u.Days) == 30 &&
+		u.Days[29].Jobs == 1 && u.Days[29].Users == 1, "totals: %+v", u.Totals)
+	want(t, !strings.Contains(body, "a.pdf"), "no file names in the usage figures")
+
+	// the admin password sees it too
+	pw := newRig(t, func(c *Config) { c.AppPassword = "pw" })
+	req, _ := http.NewRequest("GET", pw.srv.URL+"/api/admin/usage", nil)
+	req.SetBasicAuth("admin", "pw")
+	r2, err := http.DefaultClient.Do(req)
+	want(t, err == nil && r2.StatusCode == 200, "admin password: %v %v", err, r2)
 }

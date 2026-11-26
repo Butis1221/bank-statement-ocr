@@ -20,6 +20,7 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	AllowedEmails      string // comma separated e-mails / @domains; empty = any Google account
+	AdminEmails        string // comma separated e-mails that see the Quản trị tab (who uses the app)
 	SessionSecret      string // empty = random key kept in DataDir/session.key
 	SessionDays        float64
 	PublicURL          string // https://… when the app has a fixed address
@@ -71,6 +72,7 @@ func loadConfig() Config {
 		GoogleClientID:     env("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
 		AllowedEmails:      env("ALLOWED_EMAILS", ""),
+		AdminEmails:        strings.ToLower(env("ADMIN_EMAILS", "")),
 		SessionSecret:      env("SESSION_SECRET", ""),
 		SessionDays:        envFloat("SESSION_DAYS", 30),
 		PublicURL:          strings.TrimRight(env("PUBLIC_URL", ""), "/"),

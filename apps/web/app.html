@@ -21,6 +21,7 @@
     <button data-tab="convert" class="tab active">Chuyển đổi</button>
     <button data-tab="history" class="tab">Lịch sử</button>
     <button data-tab="templates" class="tab">Template</button>
+    <button data-tab="admin" class="tab" id="adminTab" hidden>Quản trị</button>
   </nav>
   <div class="user" id="user" hidden>
     <img id="userPic" alt="" referrerpolicy="no-referrer" hidden>
@@ -137,6 +138,31 @@
     <ul id="histList" class="joblist full"></ul>
     <p id="histEmpty" class="empty" hidden></p>
     <div class="row center"><button type="button" id="histMore" class="ghost" hidden>Xem thêm</button></div>
+  </section>
+
+  <!-- ======================= ADMIN (ADMIN_EMAILS only) ======================= -->
+  <section id="tab-admin" hidden>
+    <div class="pagehead">
+      <h1>Người dùng</h1>
+      <p class="muted" id="admNote">Ai đã đăng nhập và dùng VERA đến đâu. Chỉ quản trị viên thấy mục này.</p>
+    </div>
+    <div class="tiles" id="admTiles"></div>
+    <div class="card">
+      <div class="tablebar"><h2>Sao kê chuyển đổi mỗi ngày <span class="muted small">· 30 ngày gần nhất</span></h2></div>
+      <div class="bars" id="admBars" role="img"></div>
+      <div class="bars-axis"><span id="admFrom"></span><span>hôm nay</span></div>
+    </div>
+    <div class="card">
+      <div class="tablebar">
+        <h2>Tài khoản <span class="muted small" id="admCount"></span></h2>
+        <input type="search" id="admSearch" placeholder="Tìm tên hoặc email…" autocomplete="off" aria-label="Tìm tài khoản">
+      </div>
+      <div class="scroll"><table id="admTable">
+        <thead><tr><th>Tài khoản</th><th>Lần đầu</th><th>Gần nhất</th><th class="r">Đăng nhập</th><th class="r">Sao kê</th>
+          <th class="r">Trang</th><th class="r">Giao dịch</th><th class="r">Lỗi</th><th>Ngân hàng</th></tr></thead>
+        <tbody></tbody></table></div>
+      <p id="admEmpty" class="empty" hidden></p>
+    </div>
   </section>
 
   <!-- ======================= TEMPLATES ======================= -->
