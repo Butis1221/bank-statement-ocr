@@ -21,10 +21,10 @@ import cv2
 from config import Settings
 from corrections import _date, apply_corrections  # noqa: F401  (re-exported for cli / tests)
 from engines import get_primary_engine, get_tesseract, page_engine
-from models import CellBox, StatementResult, Transaction
+from models import CellBox, Check, Money, StatementResult, Transaction
 from parsers import pdf_parser
 from parsers.banks import detect_adapter
-from parsers.banks.generic import bank_name
+from parsers.banks.generic import bank_name, has_cents
 from parsers.column_table import NoTable, read_statement
 from parsers.header import parse_footer, parse_header
 from parsers.table_parser import DATE_RE, cell_boxes, fix_digits, lines_text, norm_amount, parse_page
@@ -48,16 +48,35 @@ def _clean_txn(x):
     return re.sub(r'^[^A-Z0-9]+|[^A-Z0-9-]+$', '', x)
 
 
-def _links(records):
-    """How many rows have a balance that follows from the row before (previous balance + in - out)."""
+def _chain(rows):
+    """How many (debit, credit, balance) rows have a balance that follows from the row before."""
     ok, prev = 0, None
-    for r in records:
-        bal, deb, cre = r.get('balance'), r.get('debit'), r.get('credit')
+    for deb, cre, bal in rows:
         if prev is not None and bal is not None and bool(deb) != bool(cre) and prev + (cre or 0) - (deb or 0) == bal:
             ok += 1
         if bal is not None:
             prev = bal
     return ok
+
+
+def _links(records):
+    """Rows of a reader's result whose balance is proven by the row before, in whichever order the statement
+    is printed (oldest first, or newest first as some banks and apps do)."""
+    rows = [(r.get('debit'), r.get('credit'), r.get('balance')) for r in records]
+    return max(_chain(rows), _chain(rows[::-1]))
+
+
+def _oldest_first(txs):
+    """Statements printed newest first are turned around: every check and the output assume time order.
+    True if the rows were reversed."""
+    rows = [(t.ocr_raw.get('debit'), t.ocr_raw.get('credit'), t.ocr_raw.get('balance')) for t in txs]
+    fwd, rev = _chain(rows), _chain(rows[::-1])
+    if not (rev > fwd and rev >= max(3, 0.5 * (len(txs) - 1))):
+        return False
+    txs.reverse()
+    for i, t in enumerate(txs):
+        t.stt, t.stt_printed = i + 1, None           # printed numbers count the other way: not comparable
+    return True
 
 
 def _dated(records):
@@ -89,6 +108,7 @@ class Pipeline:
     # ------------------------------------------------------------------ main
     def run(self, pdf_path, out_dir, password=None, bank=None) -> StatementResult:
         t_start = time.time()
+        Money.decimals = 0                  # found out from the statement itself (see the reader loop)
         out = Path(out_dir)
         pages_dir, ocr_dir, crops_dir = out / 'pages', out / 'ocr', out / 'crops'
         for d in (pages_dir, ocr_dir, crops_dir):
@@ -125,6 +145,8 @@ class Pipeline:
                 local.engine = page_engine(self.s)
             return local.engine
 
+        osd, turned = get_tesseract(self.s), []
+
         def one_page(p):
             pno = p['index'] + 1
             img_path = pages_dir / f'p{pno:02d}.png'
@@ -137,6 +159,12 @@ class Pipeline:
                 if p['kind'] == 'text':
                     boxes = pdf_parser.text_page_boxes(p['words'], dpi)
                 else:
+                    turn = osd.rotation(img)             # scanned sideways or upside down: turn it upright first
+                    if turn:
+                        img = cv2.rotate(img, {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180,
+                                               270: cv2.ROTATE_90_COUNTERCLOCKWISE}[turn])
+                        with prog_lock:
+                            turned.append(pno)
                     angle = estimate_skew(img)
                     if abs(angle) >= DESKEW_MIN_DEG:
                         img, _ = deskew(img, angle)
@@ -163,6 +191,7 @@ class Pipeline:
             pool.shutdown()
         doc.close()
         timings['ocr_pages'] = round(time.time() - t0, 1)
+        self.diag['turned_pages'] = sorted(turned)
         page_kind = {p['index'] + 1: p['kind'] for p in info}
         self.diag.update(dpi=dpi, page_boxes=page_boxes, info={
             p['index'] + 1: {'kind': p['kind'], 'width': p['width'], 'height': p['height'],
@@ -190,24 +219,32 @@ class Pipeline:
             # Two ways to read a table: by its grid (text pages with ruling lines: the cells are exact) and by
             # its column titles (any page, scans included). The statement itself says which one read it
             # right: the balance of each row must follow from the row before.
-            cands = []
-            if strategy == 'ruled' and 'text' in page_kind.values():
-                try:
-                    grid = adapter.parse_ruled(pdf_path, password)
-                    if grid['records']:
-                        cands.append(('grid', grid, dpi / 72.0))
-                except Exception as e:              # no grid, another form of this bank, ...
-                    log.info('grid reader gave nothing: %s', str(e)[:200])
-            if not cands or 'scan' in page_kind.values() or _links(cands[0][1]['records']) < len(cands[0][1]['records']) - 1 \
-                    or _dated(cands[0][1]['records']) < 0.9 * len(cands[0][1]['records']):
-                try:
-                    cands.append(('columns', read_statement(page_boxes, page_kind), 1.0))
-                except NoTable:
-                    if not cands:
-                        raise
-            self.diag['scores'] = {c[0]: [_links(c[1]['records']), _dated(c[1]['records']), len(c[1]['records'])] for c in cands}
-            # balances first, then dates: the reader that proves more rows and reads more dates
-            chosen, parsed, scale = max(cands, key=lambda c: (_links(c[1]['records']), _dated(c[1]['records']), c[0] == 'grid'))
+            for attempt in (0, 1):
+                cands = []
+                if strategy == 'ruled' and 'text' in page_kind.values():
+                    try:
+                        grid = adapter.parse_ruled(pdf_path, password)
+                        if grid['records']:
+                            cands.append(('grid', grid, dpi / 72.0))
+                    except Exception as e:              # no grid, another form of this bank, ...
+                        log.info('grid reader gave nothing: %s', str(e)[:200])
+                if not cands or 'scan' in page_kind.values() or _links(cands[0][1]['records']) < len(cands[0][1]['records']) - 1 \
+                        or _dated(cands[0][1]['records']) < 0.9 * len(cands[0][1]['records']):
+                    try:
+                        cands.append(('columns', read_statement(page_boxes, page_kind), 1.0))
+                    except NoTable:
+                        if not cands:
+                            raise
+                self.diag['scores'] = {c[0]: [_links(c[1]['records']), _dated(c[1]['records']), len(c[1]['records'])] for c in cands}
+                # balances first, then dates: the reader that proves more rows and reads more dates
+                chosen, parsed, scale = max(cands, key=lambda c: (_links(c[1]['records']), _dated(c[1]['records']), c[0] == 'grid'))
+                cents = sum(1 for r in parsed['records'] if any(has_cents(v) for v in (r.get('raw') or {}).values()))
+                if attempt == 0 and cents >= max(2, 0.05 * len(parsed['records'])):
+                    # a currency with cents (USD, EUR...): read everything again in cents, so the balance
+                    # checks stay exact whole-number arithmetic
+                    Money.decimals = 2
+                    continue
+                break
             self.diag.update(reader=chosen, cols=next((c[1].get('cols') for c in cands if c[0] == 'columns'), None))
             if chosen == 'columns':
                 adapter.export_columns = parsed['columns']
@@ -332,6 +369,8 @@ class Pipeline:
         # 6. financial validation
         self.progress('validate', 0.0, 'Kiểm tra số dư')
         t0 = time.time()
+        newest_first = _oldest_first(txs)
+        self.diag['newest_first'] = newest_first
         printed_opening = header.get('opening_ocr_value') if header.get('opening_ocr_fmt_ok') else None
         opening, opening_src = derive_opening(txs, printed_opening)
 
@@ -364,6 +403,9 @@ class Pipeline:
             if len(vals) >= 2:
                 footer['total_debit'], footer['total_credit'] = vals[0], vals[1]
         rec = reconcile(txs, opening, opening_src, footer, header.get('opening_ocr'))
+        if newest_first:
+            rec.checks.insert(0, Check(name='Thứ tự giao dịch', ok=True,
+                                       detail='Sao kê in giao dịch mới nhất trước; đã xếp lại theo thời gian (cũ trước, mới sau)'))
         timings['validate'] = round(time.time() - t0, 1)
 
         # 7. review crops (every cell a human must check + footer/opening evidence)
@@ -396,6 +438,7 @@ class Pipeline:
             reconciliation=rec,
             timings={**timings, 'total': round(time.time() - t_start, 1)},
             columns=list(adapter.export_columns),
+            decimals=Money.decimals,
         )
         bad = sum(1 for t in txs if t.status == 'REVIEW' and set(t.review_cells) & {'debit', 'credit', 'balance'})
         fields = sum(1 for t in txs if set(t.review_cells) & {'booking_date', 'value_date', 'time', 'txn_id'})

@@ -38,3 +38,23 @@ class TesseractEngine:
         finally:
             os.unlink(name)
         return out.strip()
+
+    def rotation(self, gray, min_confidence=2.0):
+        """Degrees to turn a page clockwise so that its text is upright (0, 90, 180, 270): a page scanned
+        sideways or upside down. 0 when unsure or when Tesseract's orientation data is not installed."""
+        small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)   # ~150 DPI is enough
+        fd, name = tempfile.mkstemp(suffix='.png')
+        os.close(fd)
+        try:
+            cv2.imwrite(name, small)
+            out = subprocess.run([self.cmd, name, '-', '--psm', '0'], capture_output=True, text=True, timeout=60).stdout
+        except Exception:
+            return 0
+        finally:
+            os.unlink(name)
+        info = {k.strip(): v.strip() for k, _, v in (line.partition(':') for line in out.splitlines())}
+        try:
+            turn, conf = int(info['Rotate']), float(info['Orientation confidence'])
+        except (KeyError, ValueError):
+            return 0
+        return turn if turn in (90, 180, 270) and conf >= min_confidence else 0

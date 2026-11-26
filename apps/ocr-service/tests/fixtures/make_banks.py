@@ -50,25 +50,36 @@ KINDS = ['Chuyển tiền cho {n} thanh toán tiền hàng đợt {k}', 'Thanh t
          'Rút tiền mặt tại quầy', 'Lãi tiền gửi tháng {m}', 'Hoàn tiền đơn hàng {k} của {n}']
 
 
-def make_transactions(n=40, seed=3, opening=85_581_770, start=date(2026, 7, 1)):
+def make_transactions(n=40, seed=3, opening=85_581_770, start=date(2026, 7, 1), cents=False):
+    """cents=True: a foreign-currency account, every amount in cents (1234567 = 12,345.67)."""
     rnd = random.Random(seed)
     tx, bal, day = [], opening, start
     for i in range(n):
         if rnd.random() < 0.4:
             day += timedelta(days=rnd.randint(1, 2))
         t = datetime(day.year, day.month, day.day, 8, 0) + timedelta(seconds=rnd.randint(0, 9 * 3600))
-        credit = rnd.random() < 0.35 or bal < 60_000_000
+        credit = rnd.random() < 0.35 or bal < (400_000 if cents else 60_000_000)
         amt = rnd.randint(20, 400) * 1_000_000 if credit else rnd.randint(1, 30_000) * 1_000
+        if cents:
+            amt = rnd.randint(50_000, 900_000) if credit else rnd.randint(101, 150_000)
         bal = bal + amt if credit else bal - amt
         desc = rnd.choice(KINDS).format(n=rnd.choice(NAMES), c=rnd.choice(COMPANIES), k=rnd.randint(1000, 99999),
                                         m=f'{rnd.randint(1, 12):02d}', d=f'{rnd.randint(1, 28):02d}/06/2026',
                                         q=rnd.randint(1, 4))
-        tx.append({'booking_date': t.date(), 'time': t.strftime('%H:%M:%S'),
+        tx.append({'seq': i, 'booking_date': t.date(), 'time': t.strftime('%H:%M:%S'),
                    'value_date': t.date() + timedelta(days=1 if rnd.random() < 0.1 else 0),
                    'txn_id': f'{rnd.randint(1000, 9999)}.{rnd.randint(10000, 99999)}',
                    'partner': rnd.choice(NAMES + COMPANIES), 'description': txt(desc),
                    'debit': None if credit else amt, 'credit': amt if credit else None, 'balance': bal})
     return tx, opening
+
+
+def _first(tx):
+    return min(tx, key=lambda t: t['seq'])
+
+
+def _last(tx):
+    return max(tx, key=lambda t: t['seq'])
 
 
 # ---------------------------------------------------------------------- drawing
@@ -149,7 +160,7 @@ def vcb(tx, opening, path, per_page=26):
             p.text(28, 92, 'Số tài khoản / Account No: 0071000123456', 8)
             p.text(28, 104, 'Tên tài khoản / Account name: CÔNG TY TNHH MẪU', 8)
             p.text(28, 116, 'Loại tiền / Currency: VND', 8)
-            p.text(300, 92, f"Từ ngày {tx[0]['booking_date'].replace(day=1):%d/%m/%Y} đến ngày 30/09/2026", 8)
+            p.text(300, 92, f"Từ ngày {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y} đến ngày 30/09/2026", 8)
             p.text(300, 104, f'Số dư đầu kỳ / Opening balance: {money(opening)}', 8)
             return 140
         return 40
@@ -160,7 +171,7 @@ def vcb(tx, opening, path, per_page=26):
         p.text(50, y + 6, 'Tổng phát sinh / Total')
         p.text(226, y + 6, money(td), align='right')
         p.text(300, y + 6, money(tc), align='right')
-        p.text(28, y + 26, f"Số dư cuối kỳ / Closing balance: {money(tx[-1]['balance'])}", 8)
+        p.text(28, y + 26, f"Số dư cuối kỳ / Closing balance: {money(_last(tx)['balance'])}", 8)
     _draw(tx, path, cols, top, bottom, per_page, header_every_page=True, rules='none')
 
 
@@ -182,7 +193,7 @@ def tcb(tx, opening, path, per_page=22):
         p.text(297, 70, 'SAO KÊ TÀI KHOẢN', 12, 'center')
         p.text(28, 96, 'Chủ tài khoản: CÔNG TY TNHH MẪU', 8)
         p.text(28, 108, 'Số tài khoản: 19036612345017', 8)
-        p.text(300, 96, f"Kỳ sao kê: {tx[0]['booking_date'].replace(day=1):%d/%m/%Y} - 30/09/2026", 8)
+        p.text(300, 96, f"Kỳ sao kê: {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y} - 30/09/2026", 8)
         p.text(300, 108, 'Đơn vị tiền: VND', 8)
         return 130
 
@@ -199,7 +210,7 @@ def tcb(tx, opening, path, per_page=22):
         p.text(492, y + 8, money(tc, '.'), align='right')
         p.hline(28, 568, y + 12)
         p.text(194, y + 22, 'Số dư cuối kỳ')
-        p.text(568, y + 22, money(tx[-1]['balance'], '.'), align='right')
+        p.text(568, y + 22, money(_last(tx)['balance'], '.'), align='right')
     _draw(tx, path, cols, top, bottom, per_page, header_every_page=False, rules='rows', first_row=first_row)
 
 
@@ -222,12 +233,12 @@ def tpb(tx, opening, path, per_page=28):
         p.text(297, 70, 'SAO KÊ GIAO DỊCH TÀI KHOẢN', 12, 'center')
         p.text(28, 96, 'Tên khách hàng: NGUYỄN VĂN MẪU', 8)
         p.text(28, 108, 'Số tài khoản: 02345678901', 8)
-        p.text(300, 96, f"Từ ngày: {tx[0]['booking_date'].replace(day=1):%d/%m/%Y}  Đến ngày: 30/09/2026", 8)
+        p.text(300, 96, f"Từ ngày: {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y}  Đến ngày: 30/09/2026", 8)
         p.text(300, 108, f'Số dư đầu kỳ: {money(opening)} VND', 8)
         return 132
 
     def bottom(p, y):
-        p.text(300, y + 14, f"Số dư cuối kỳ: {money(tx[-1]['balance'])} VND", 8)
+        p.text(300, y + 14, f"Số dư cuối kỳ: {money(_last(tx)['balance'])} VND", 8)
     _draw(tx, path, cols, top, bottom, per_page, header_every_page=True, rules='head')
 
 
@@ -249,7 +260,7 @@ def acb(tx, opening, path, per_page=20):
             p.text(297, 70, 'SAO KÊ TÀI KHOẢN', 12, 'center')
             p.text(28, 96, 'Số tài khoản: 24681357', 8)
             p.text(28, 108, 'Tên tài khoản: CÔNG TY TNHH MẪU', 8)
-            p.text(300, 96, f"Từ ngày {tx[0]['booking_date'].replace(day=1):%d/%m/%Y} đến ngày 30/09/2026", 8)
+            p.text(300, 96, f"Từ ngày {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y} đến ngày 30/09/2026", 8)
             p.text(300, 108, 'Loại tiền: VND', 8)
             return 132
         return 40
@@ -266,7 +277,7 @@ def acb(tx, opening, path, per_page=20):
         p.text(419, y + 8, money(td, dec=True), align='right')
         p.text(489, y + 8, money(tc, dec=True), align='right')
         p.text(194, y + 22, 'Số dư cuối kỳ')
-        p.text(565, y + 22, money(tx[-1]['balance'], dec=True), align='right')
+        p.text(565, y + 22, money(_last(tx)['balance'], dec=True), align='right')
     _draw(tx, path, cols, top, bottom, per_page, header_every_page=True, rules='grid', first_row=first_row,
           group=('Số tiền', 352, 492))
 
@@ -338,9 +349,44 @@ def _draw(tx, path, cols, top, bottom, per_page, header_every_page, rules, first
     return path
 
 
-def write(name, path, n=40, seed=3):
-    tx, opening = make_transactions(n=n, seed=seed)
-    LAYOUTS[name](tx, opening, path)
+@layout('usd')
+def usd(tx, opening, path, per_page=24):
+    """A foreign-currency account in English: every amount has cents."""
+    c2 = lambda v: '' if v is None else f'{v / 100:,.2f}'
+    cols = [
+        (['Date'], 28, 84, 'left', lambda t: f"{t['booking_date']:%d/%m/%Y}"),
+        (['Value Date'], 88, 144, 'left', lambda t: f"{t['value_date']:%d/%m/%Y}"),
+        (['Reference'], 148, 208, 'left', lambda t: t['txn_id']),
+        (['Description'], 212, 372, 'wrap', lambda t: t['description']),
+        (['Withdrawal'], 376, 436, 'right', lambda t: c2(t['debit'])),
+        (['Deposit'], 440, 500, 'right', lambda t: c2(t['credit'])),
+        (['Balance'], 504, 568, 'right', lambda t: c2(t['balance'])),
+    ]
+
+    def top(p, first):
+        if not first:
+            return 40
+        p.text(28, 40, 'SAMPLE INTERNATIONAL BANK', 12)
+        p.text(297, 70, 'ACCOUNT STATEMENT', 12, 'center')
+        p.text(28, 96, 'Account No: 100200300400', 8)
+        p.text(28, 108, 'Account name: SAMPLE TRADING CO LTD', 8)
+        p.text(300, 96, f"From {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y} to 31/12/2026", 8)
+        p.text(300, 108, 'Currency: USD', 8)
+        p.text(300, 120, f'Opening balance: {c2(opening)}', 8)
+        return 142
+
+    def bottom(p, y):
+        p.text(212, y + 8, 'Total')
+        p.text(433, y + 8, c2(sum(t['debit'] or 0 for t in tx)), align='right')
+        p.text(497, y + 8, c2(sum(t['credit'] or 0 for t in tx)), align='right')
+        p.text(300, y + 26, f"Closing balance: {c2(_last(tx)['balance'])}", 8)
+    _draw(tx, path, cols, top, bottom, per_page, header_every_page=True, rules='rows')
+
+
+def write(name, path, n=40, seed=3, newest_first=False):
+    """Returns the transactions in time order; newest_first prints them the other way round."""
+    tx, opening = make_transactions(n=n, seed=seed, **({'cents': True, 'opening': 1_234_567} if name == 'usd' else {}))
+    LAYOUTS[name](tx[::-1] if newest_first else tx, opening, path)
     return tx, opening
 
 
@@ -413,7 +459,7 @@ def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PH�
     text(30, 130, 'Số tài khoản/Account No: 6801000123', 9)
     text(30, 146, 'Tên tài khoản/Account name: CÔNG TY TNHH MẪU', 9)
     text(30, 162, 'Loại tiền/Currency: VND', 9)
-    text(30, 178, f"Từ ngày/From Date: {tx[0]['booking_date'].replace(day=1):%d/%m/%Y} Đến ngày/To Date: 31/12/2026", 9)
+    text(30, 178, f"Từ ngày/From Date: {_first(tx)['booking_date'].replace(day=1):%d/%m/%Y} Đến ngày/To Date: 31/12/2026", 9)
     c.showPage()
 
     cols = [('STT', 20, 45), ('Ngày giao dịch\n(Trans. Date)', 45, 105), ('Ngày hiệu lực\n(Value Date)', 105, 160),
@@ -491,7 +537,7 @@ def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PH�
     c.showPage()
     y = header(40)
     y = label_row(y, 'Cộng phát sinh/Total Amount', deb=sum(t['debit'] or 0 for t in tx), cre=sum(t['credit'] or 0 for t in tx))
-    y = label_row(y, 'Số dư cuối kỳ/Closing balance', bal=tx[-1]['balance'])
+    y = label_row(y, 'Số dư cuối kỳ/Closing balance', bal=_last(tx)['balance'])
     text(600, y + 60, 'Kiểm soát viên', 9)
     c.showPage()
     c.save()

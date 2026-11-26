@@ -244,6 +244,7 @@ func (a *App) maintenance(ctx context.Context) {
 func (a *App) nudgeRemote(ctx context.Context) {
 	if t, err := a.store.OldestQueued(ctx); err == nil && t > 0 && nowSec()-t > 8 {
 		a.wakeRemote("queued")
+		go a.ocr.Wake() // the in-server worker sleeps when idle: a lost wake-up must not cost a 30-minute wait
 	}
 }
 

@@ -20,6 +20,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+from models import money_out
+
 SOURCES = {
     'date': 'Ngày (ưu tiên ngày hiệu lực)', 'booking_date': 'Ngày giao dịch', 'value_date': 'Ngày hiệu lực',
     'description': 'Diễn giải', 'amount': 'Số tiền (dương)', 'debit': 'Số tiền rút (nợ)',
@@ -164,6 +166,10 @@ def suggest_mapping(columns):
     return mapping
 
 
+def money_format(res):
+    return '#,##0.00' if getattr(res, 'decimals', 0) else '#,##0'
+
+
 # ------------------------------------------------------------------ filling a template
 def source_value(t, src):
     if src == 'date':
@@ -185,6 +191,7 @@ def build_rows(res, template):
     mapping = template['mapping']
     consts = template.get('constants', {})
     n_cols = max([template.get('n_cols', 0)] + [col_index(k) + 1 for k in mapping])
+    dec = getattr(res, 'decimals', 0)
     rows, flags = [], []
     for t in res.transactions:
         row = [None] * n_cols
@@ -195,6 +202,8 @@ def build_rows(res, template):
                 row[j] = consts.get(letter)
                 continue
             row[j] = source_value(t, src)
+            if src in MONEY_SOURCES:
+                row[j] = money_out(row[j], dec)
             if SOURCE_CELLS.get(src, set()) & set(t.review_cells):
                 flagged.add(j)
         rows.append(row)
@@ -216,6 +225,8 @@ def review_items(res, template):
         for cell in t.review_cells:
             raw = t.ocr_raw.get(f'{cell}_text') or t.ocr_raw.get(cell)
             cur = getattr(t, 'booking_time' if cell == 'time' else cell, None)
+            if cell in ('debit', 'credit', 'balance'):
+                cur = money_out(cur, getattr(res, 'decimals', 0))
             items.append({'row': start + i, 'stt': t.stt, 'page': t.page, 'cell': cell,
                           'columns': ', '.join(inv.get(cell, [])) or '(không xuất ra output)',
                           'raw': raw, 'value': cur, 'note': ' '.join(t.notes)})
@@ -286,7 +297,7 @@ def _write_xlsx(res, template, path, crops_dir, template_bytes):
             if src in DATE_SOURCES:
                 c.number_format = 'dd/mm/yyyy'
             elif src in MONEY_SOURCES:
-                c.number_format = '#,##0'
+                c.number_format = money_format(res)
             if j in fl:
                 c.fill = review_fill
                 c.comment = Comment('Cần kiểm tra — xem sheet "Cần kiểm tra"', 'pdf-to-excel')
@@ -320,7 +331,7 @@ def _fill_review_xlsx(rs, res, template, crops_dir, XLImage, Font, Alignment, fi
             c.alignment = Alignment(wrap_text=True, vertical='top')
         rs.cell(row=r, column=7).fill = fill
         if it['cell'] in ('debit', 'credit', 'balance'):
-            rs.cell(row=r, column=7).number_format = '#,##0'
+            rs.cell(row=r, column=7).number_format = money_format(res)
         if isinstance(it['value'], dt.date):
             rs.cell(row=r, column=7).number_format = 'dd/mm/yyyy'
         rs.row_dimensions[r].height = 60
@@ -343,11 +354,11 @@ def _write_xls(res, template, path, crops_dir):
     ws = wb.add_sheet((template.get('sheet') or 'Sheet1')[:31])
     head = xlwt.easyxf('font: bold on')
     st_date = xlwt.easyxf(num_format_str='DD/MM/YYYY')
-    st_money = xlwt.easyxf(num_format_str='#,##0')
+    st_money = xlwt.easyxf(num_format_str=money_format(res))
     st_text = xlwt.easyxf('')
     rev = 'pattern: pattern solid, fore_colour light_orange;'
     st_date_r = xlwt.easyxf(rev, num_format_str='DD/MM/YYYY')
-    st_money_r = xlwt.easyxf(rev, num_format_str='#,##0')
+    st_money_r = xlwt.easyxf(rev, num_format_str=money_format(res))
     st_text_r = xlwt.easyxf(rev)
     for r, hr in enumerate(template.get('header_rows', [])):
         for c, v in enumerate(hr):
@@ -399,7 +410,7 @@ def _write_xls(res, template, path, crops_dir):
                 rs.write(r, j, x)
             if isinstance(v, dt.date):
                 rs.write(r, 6, v, st_date_r)
-            elif isinstance(v, int):
+            elif isinstance(v, (int, float)):
                 rs.write(r, 6, v, st_money_r)
             else:
                 rs.write(r, 6, '' if v is None else str(v), st_text_r)

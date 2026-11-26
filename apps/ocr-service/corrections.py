@@ -6,7 +6,7 @@ which only the per-job process (jobrunner.py) needs.
 import re
 from datetime import datetime
 
-from models import StatementResult
+from models import Money, StatementResult
 from validators.balance import chain_failures
 from validators.reconciliation import reconcile
 
@@ -24,6 +24,7 @@ def apply_corrections(res: StatementResult, corrections):
     A confirmed cell is never overwritten by the pipeline again. Rows still
     failing the balance equation after the edits are re-flagged.
     """
+    Money.decimals = res.decimals            # notes and checks print amounts of this statement
     by_stt = {t.stt: t for t in res.transactions}
     for c in corrections:
         t = by_stt[int(c['stt'])]

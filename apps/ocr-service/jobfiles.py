@@ -50,7 +50,7 @@ def build_preview(res: StatementResult, tpl: dict) -> dict:
                 v = v.strftime('%d/%m/%Y')
             cells.append({'v': v, 'review': template_io.col_index(l) in fl})
         out_rows.append({'stt': t.stt, 'status': t.status, 'cells': cells})
-    return {'template': tpl.get('name'), 'format': tpl['format'],
+    return {'template': tpl.get('name'), 'format': tpl['format'], 'decimals': res.decimals,
             'columns': [{'letter': l, 'header': headers.get(l, ''), 'source': tpl['mapping'][l],
                          'source_label': template_io.SOURCES.get(tpl['mapping'][l])} for l in letters],
             'rows': out_rows, 'start_row': tpl.get('data_start_row', 2)}

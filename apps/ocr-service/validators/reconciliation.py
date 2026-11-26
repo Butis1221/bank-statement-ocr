@@ -1,5 +1,5 @@
 """Rules 2-4: statement-level totals and opening/closing balance."""
-from models import Check, Reconciliation
+from models import Check, Reconciliation, money_text
 
 from .balance import chain_failures, signed_amount
 from .transaction import check_sequence
@@ -42,14 +42,14 @@ def reconcile(txs, opening, opening_source, footer, opening_ocr_text=None):
 
     def cmp(name, calc, printed, total=False):
         if printed is None and total and proven:
-            rec.checks.append(Check(name=name, ok=True, detail=f'Tính được {calc:,}; sao kê không in (hoặc không đọc được) '
+            rec.checks.append(Check(name=name, ok=True, detail=f'Tính được {money_text(calc)}; sao kê không in (hoặc không đọc được) '
                                                                'số tổng này, nhưng từng số tiền đã khớp số dư từng dòng và số dư cuối kỳ'))
         elif printed is None:
-            rec.checks.append(Check(name=name, ok=False, detail=f'Tính được {calc:,}; không đọc được số in trên sao kê'))
+            rec.checks.append(Check(name=name, ok=False, detail=f'Tính được {money_text(calc)}; không đọc được số in trên sao kê'))
         else:
             rec.checks.append(Check(name=name, ok=calc == printed,
-                                    detail=f'Tính được {calc:,} — sao kê in {printed:,}'
-                                           + ('' if calc == printed else f' — lệch {calc - printed:,}')))
+                                    detail=f'Tính được {money_text(calc)} — sao kê in {money_text(printed)}'
+                                           + ('' if calc == printed else f' — lệch {money_text(calc - printed)}')))
 
     cmp('Tổng tiền rút (Rule 2)', rec.total_debit, rec.total_debit_printed, total=True)
     cmp('Tổng tiền gửi (Rule 3)', rec.total_credit, rec.total_credit_printed, total=True)

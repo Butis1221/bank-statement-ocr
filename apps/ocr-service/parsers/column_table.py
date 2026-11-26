@@ -20,6 +20,8 @@ import unicodedata
 
 import numpy as np
 
+from models import money_text
+
 from parsers.banks.generic import (CLOSING_RE, COLUMN_PHRASES, OPENING_RE, SHORT, TOTAL_CREDIT_RE, TOTAL_DEBIT_RE,
                                    TOTALS_RE, bank_name, column_key, flat, header_info, near, parse_amount,
                                    parse_date, resolve_keys, table_ok, title_plain)
@@ -792,7 +794,7 @@ def _settle_signs(records, opening):
             elif prev is not None and bal is not None and prev - v == bal:
                 rec['debit'] = v
             else:
-                rec.setdefault('notes', []).append(f'Số tiền {v:,} không rõ là tiền vào hay ra.')
+                rec.setdefault('notes', []).append(f'Số tiền {money_text(v)} không rõ là tiền vào hay ra.')
         if bal is not None:
             prev = bal
         elif prev is not None and (rec['debit'] or rec['credit']):

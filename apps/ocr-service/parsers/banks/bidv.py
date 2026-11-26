@@ -10,20 +10,21 @@ import re
 from datetime import datetime
 
 from .base import BankAdapter
-from .generic import parse_date
+from .generic import parse_date, scaled
 
 AMOUNT = re.compile(r'^-?\d{1,3}(,\d{3})*(\.\d{1,2})?$')
 
 
 def parse_amount(s):
-    """'3,078,011.00' -> (3078011, ok). VND has no minor unit; a non-zero fraction is flagged."""
+    """'3,078,011.00' -> (3078011, ok). VND has no minor unit, a non-zero fraction is flagged; a foreign
+    currency account is kept in cents (see models.Money)."""
     s = (s or '').replace(' ', '')
     if not s:
         return None, True
     if not AMOUNT.match(s):
         return None, False
-    whole, _, frac = s.replace(',', '').partition('.')
-    return int(whole), (frac.strip('0') == '')
+    whole, _, frac = s.lstrip('-').replace(',', '').partition('.')
+    return scaled(whole, frac)
 
 
 class BidvAdapter(BankAdapter):

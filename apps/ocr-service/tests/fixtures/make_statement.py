@@ -98,7 +98,7 @@ def write_pdf(path, tx, opening, per_page=30):
     return path
 
 
-def make_scanned(text_pdf, out_pdf, dpi=300, seed=1, skew=0.6, noise=12):
+def make_scanned(text_pdf, out_pdf, dpi=300, seed=1, skew=0.6, noise=12, turn=0):
     """A noisy image-only copy of a text PDF, like a statement that was printed and scanned.
 
     Every page is rendered at `dpi`, turned slightly (up to `skew` degrees), given grain and a little
@@ -116,6 +116,8 @@ def make_scanned(text_pdf, out_pdf, dpi=300, seed=1, skew=0.6, noise=12):
     for i in range(len(doc)):
         img = doc[i].render(scale=dpi / 72).to_pil().convert('L')
         img = img.rotate(rnd.uniform(-skew, skew), resample=Image.BICUBIC, expand=False, fillcolor=255)
+        if turn:                                     # fed into the scanner sideways / upside down (clockwise degrees)
+            img = img.rotate(-turn, expand=True, fillcolor=255)
         a = np.asarray(img, dtype=np.int16)
         a = a + np.random.default_rng(seed + i).normal(0, noise, a.shape).astype(np.int16)
         img = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6))

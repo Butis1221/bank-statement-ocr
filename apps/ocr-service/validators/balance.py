@@ -14,6 +14,8 @@ Resolution order for a failing row (never "make the numbers fit" silently):
 """
 from typing import Callable
 
+from models import money_text
+
 MAX_BRIDGE = 6
 
 
@@ -131,13 +133,13 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
                 run_bal += signed_amount(dk, ck)
                 tk.debit, tk.credit, tk.balance = dk, ck, run_bal
                 if bk is not None and str(run_bal).startswith(str(bk)):
-                    seen = f'OCR chỉ đọc được một phần "{bk:,}" (khớp phần đầu).'
+                    seen = f'OCR chỉ đọc được một phần "{money_text(bk)}" (khớp phần đầu).'
                 elif bk is None:
                     seen = 'OCR không đọc được ô này (con dấu/nhiễu che).'
                 else:
-                    seen = f'OCR đọc được "{bk:,}".'
+                    seen = f'OCR đọc được "{money_text(bk)}".'
                 _mark_review(tk, 'balance', run_bal,
-                             f'Số dư đề xuất {run_bal:,}: lấy số dư dòng {i} cộng/trừ các số tiền đọc rõ, '
+                             f'Số dư đề xuất {money_text(run_bal)}: lấy số dư dòng {i} cộng/trừ các số tiền đọc rõ, '
                              f'khép kín chính xác với số dư đọc rõ ở dòng {closed_at + 1}. {seen} '
                              f'Cần đối chiếu ảnh gốc.')
             prev = txs[closed_at - 1].balance
@@ -157,7 +159,7 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
                 t.balance = b
                 raw = d if d is not None else c
                 _mark_review(t, side, val,
-                             f'Số tiền OCR đọc được "{raw}" không khớp; đề xuất {val:,} = chênh lệch số dư '
+                             f'Số tiền OCR đọc được "{raw}" không khớp; đề xuất {money_text(val)} = chênh lệch số dư '
                              f'(số dư dòng này được dòng sau xác nhận). Cần đối chiếu ảnh gốc.')
                 prev = b
                 i += 1

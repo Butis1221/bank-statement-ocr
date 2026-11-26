@@ -8,6 +8,8 @@ import unicodedata
 from datetime import datetime
 from functools import lru_cache
 
+from models import Money
+
 from .base import BankAdapter
 
 
@@ -252,6 +254,15 @@ def header_info(text):
     return header
 
 
+def scaled(whole, frac):
+    """(amount in the statement's smallest unit, format ok). VND: the fraction must be zero. With cents
+    (Money.decimals = 2): "1,234.5" -> 123450."""
+    d = Money.decimals
+    if not d:
+        return int(whole), frac.strip('0') == ''
+    return int(whole) * 10 ** d + int((frac + '0' * d)[:d] or 0), len(frac.rstrip('0')) <= d
+
+
 def parse_amount(s):
     s = (s or '').strip().replace(' ', '')
     if not s or s in ('-', '0'):
@@ -262,12 +273,23 @@ def parse_amount(s):
         whole, _, frac = s.replace(',', '').partition('.')
     elif re.fullmatch(r'\d{1,3}(\.\d{3})*(,\d+)?', s):
         whole, _, frac = s.replace('.', '').partition(',')
+    elif re.fullmatch(r'\d+([.,]\d{1,2})?', s):
+        whole, _, frac = re.split(r'[.,]', s)[0], '', (re.split(r'[.,]', s) + [''])[1]
     elif re.fullmatch(r'\d+([.,]\d+)?', s):
-        whole, _, frac = re.split(r'[.,]', s)[0], '', ''
+        whole, frac = re.split(r'[.,]', s)[0], ''
     else:
         return None, False
-    v = int(whole)
-    return (-v if neg else v), (frac.strip('0') == '')
+    v, ok = scaled(whole, frac)
+    return (-v if neg else v), ok
+
+
+FRACTION = re.compile(r'\d[.,](\d{1,2})$')
+
+
+def has_cents(raw):
+    """True for an amount printed with a fraction that is not zero ("1,234.56"): a currency with cents."""
+    m = FRACTION.search((raw or '').strip().rstrip(')').replace(' ', ''))
+    return bool(m) and m.group(1).strip('0') != ''
 
 
 DATE_FORMATS = ((r'(?<!\d)\d{1,2}/\d{1,2}/\d{4}(?!\d)', '%d/%m/%Y'), (r'(?<!\d)\d{1,2}-\d{1,2}-\d{4}(?!\d)', '%d-%m-%Y'),

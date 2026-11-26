@@ -2,6 +2,12 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = (v) => (v === null || v === undefined || v === '') ? '' : Number(v).toLocaleString('en-US');
+// Money: a statement in a currency with cents (USD, EUR…) says so with result.decimals = 2; its amounts are then
+// whole cents in the result, and units of the currency in the output table.
+const DEC = () => (result && result.decimals) || 0;
+const fmtMoney = (v) => (v === null || v === undefined || v === '') ? ''
+  : Number(v).toLocaleString('en-US', { minimumFractionDigits: DEC(), maximumFractionDigits: DEC() });
+const fmtMinor = (v) => (v === null || v === undefined || v === '') ? '' : fmtMoney(Number(v) / 10 ** DEC());
 const fdate = (d) => d ? d.split('-').reverse().join('/') : '';
 const MONEY = new Set(['debit', 'credit', 'balance', 'amount', 'signed_amount']);
 const CELL_VI = { booking_date: 'Ngày GD', value_date: 'Ngày HL', time: 'Giờ GD', txn_id: 'Số GD',
@@ -488,7 +494,7 @@ function renderChecks() {
 function cellValue(t, cell) {
   if (cell === 'time') return t.booking_time || '';
   if (cell === 'booking_date' || cell === 'value_date') return fdate(t[cell]);
-  if (MONEY.has(cell)) return fmt(t[cell]);
+  if (MONEY.has(cell)) return fmtMinor(t[cell]);
   return t[cell] ?? '';
 }
 
@@ -514,7 +520,7 @@ function renderCards() {
           onkeydown="if(event.key==='Enter'){event.preventDefault();confirmCell(${t.stt}, '${cell}')}">
         <button onclick="confirmCell(${t.stt}, '${cell}')">Xác nhận</button>
       </div>
-      ${sug !== undefined && sug !== null ? `<div class="note">Giá trị đang điền là đề xuất: ${fmt(sug)}</div>` : ''}
+      ${sug !== undefined && sug !== null ? `<div class="note">Giá trị đang điền là đề xuất: ${fmtMinor(sug)}</div>` : ''}
       <div class="note">${esc(t.notes.join(' '))}</div>
     </div>`;
   }).join('');
@@ -540,7 +546,7 @@ function renderPreview() {
       <button class="ghost sm" onclick="copyColumn(${i}, this)" title="Chép cả cột (${n} dòng)">Copy</button></th>`).join('') + '</tr>';
   // what a search looks in: every cell, also numbers without separators ("15534000" finds 15,534,000)
   PV.hay = preview.rows.map((r) => {
-    const t = fold(`${r.stt} ${r.cells.map((c) => (c.v ?? '')).join(' ')} ${r.cells.map((c, i) => (MONEY.has(cols[i].source) ? fmt(c.v) : '')).join(' ')}`);
+    const t = fold(`${r.stt} ${r.cells.map((c) => (c.v ?? '')).join(' ')} ${r.cells.map((c, i) => (MONEY.has(cols[i].source) ? fmtMoney(c.v) : '')).join(' ')}`);
     return `${t} ${t.replace(/[.,]/g, '')}`;
   });
   PV.nRev = preview.rows.filter(isRevRow).length;
@@ -564,7 +570,7 @@ function drawRows() {
   $('pv').querySelector('tbody').innerHTML = slice.map((r) => `<tr class="${jobImages ? '' : 'noimg'}" onclick="showCell(${r.stt}, 'balance')">
     <td>${r.stt}</td>` + r.cells.map((c, i) => {
       const money = MONEY.has(cols[i].source);
-      return `<td class="${money ? 'r' : ''} ${c.review ? 'rev' : ''} ${cols[i].source === 'description' ? 'desc' : ''}">${money ? fmt(c.v) : esc(c.v ?? '')}</td>`;
+      return `<td class="${money ? 'r' : ''} ${c.review ? 'rev' : ''} ${cols[i].source === 'description' ? 'desc' : ''}">${money ? fmtMoney(c.v) : esc(c.v ?? '')}</td>`;
     }).join('') + '</tr>').join('');
   const total = preview.rows.length;
   $('pvScroll').hidden = rows.length === 0;
@@ -649,7 +655,11 @@ window.showCell = (stt, cell) => {
 window.confirmCell = async (stt, cell) => {
   const input = document.querySelector(`input[data-stt="${stt}"][data-cell="${cell}"]`);
   let value = input.value.trim();
-  if (MONEY.has(cell)) value = value.replace(/[^\d]/g, '');
+  if (MONEY.has(cell) && DEC()) {                       // typed in units of the currency ("1,234.56"); sent in cents
+    const n = parseFloat(value.replace(/[^\d.]/g, ''));
+    if (value && Number.isNaN(n)) { toast('Số tiền không hợp lệ.', 'err'); input.focus(); return; }
+    value = value ? String(Math.round(n * 10 ** DEC())) : '';
+  } else if (MONEY.has(cell)) value = value.replace(/[^\d]/g, '');
   if ((cell === 'booking_date' || cell === 'value_date') && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
     toast('Ngày theo dạng dd/mm/yyyy.', 'err'); input.focus(); return;
   }

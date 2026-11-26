@@ -10,6 +10,26 @@ Status = Literal['OK', 'FIXED', 'REVIEW', 'CONFIRMED']
 CellName = Literal['booking_date', 'value_date', 'time', 'txn_id', 'description', 'debit', 'credit', 'balance']
 
 
+class Money:
+    """Amounts are whole numbers of the currency's smallest unit. VND has none below the đồng (decimals 0);
+    a USD / EUR statement is kept in cents (decimals 2), so every balance check stays exact integer
+    arithmetic. Set per statement by the pipeline (one statement per process) and by corrections."""
+    decimals = 0
+
+
+def money_text(v):
+    """An amount for a note or a check: "1,234,567" or, with cents, "1,234.56"."""
+    if v is None:
+        return ''
+    d = Money.decimals
+    return f'{v:,}' if not d else f'{v / 10 ** d:,.{d}f}'
+
+
+def money_out(v, decimals):
+    """An amount as it goes to Excel / the screen: units of the currency, not of its smallest unit."""
+    return v if v is None or not decimals else v / 10 ** decimals
+
+
 class CellBox(BaseModel):
     """Pixel box of a cell on the rendered page (at Settings.render_dpi)."""
     page: int
@@ -77,6 +97,7 @@ class StatementResult(BaseModel):
     reconciliation: Reconciliation = Field(default_factory=Reconciliation)
     timings: dict[str, float] = Field(default_factory=dict)
     columns: list[tuple[str, str]] = Field(default_factory=list)  # Excel/UI columns, from the bank adapter
+    decimals: int = 0     # amounts are in units of 10^-decimals of the currency (2: cents of a USD statement)
 
     @property
     def review_count(self) -> int:
