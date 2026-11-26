@@ -23,11 +23,32 @@ def process_job(d: Path, password=None, bank=None, progress=None) -> dict:
     from config import settings
     from pipeline import Pipeline                    # OpenCV, ONNX Runtime, OCR models: only in this process
 
-    res = Pipeline(settings, progress or (lambda *a: None)).run(d / 'input.pdf', d, password=password, bank=bank)
+    import diagnostics
+    from pipeline import NeedsScanWorker
+    pl = Pipeline(settings, progress or (lambda *a: None))
+    try:
+        res = pl.run(d / 'input.pdf', d, password=password, bank=bank)
+    except NeedsScanWorker:
+        raise
+    except Exception as e:
+        if pl.diag.get('page_boxes'):                # read, but no table came out of it: keep the masked layout
+            pl.diag['error'] = f'{type(e).__name__}: {e}'[:300]
+            _try(lambda: diagnostics.write(d, pl.diag))
+        raise
+    q = pl.diag.get('quality') or {}
+    if q.get('rows') and q.get('amount_review_rows', 0) > max(2, 0.1 * q['rows']):
+        _try(lambda: diagnostics.write(d, pl.diag))  # many amounts not proven: something in the layout was misread
     with jobfiles.job_lock(d):
         jobfiles.save_result(d, res)
     (d / 'input.pdf').unlink(missing_ok=True)        # keep page images for review, not the original PDF
     return jobfiles.summary(res)
+
+
+def _try(f):
+    try:
+        f()
+    except Exception:                                # diagnostics never fail a job
+        logging.getLogger('jobrunner').exception('masked layout not written')
 
 
 def main() -> int:

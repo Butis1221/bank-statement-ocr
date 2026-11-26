@@ -13,8 +13,8 @@ import pdfplumber
 
 def cell_text(page, bbox):
     x0, top, x1, bottom = bbox
-    chars = [c for c in page.chars
-             if x0 <= (c['x0'] + c['x1']) / 2 <= x1 and top <= (c['top'] + c['bottom']) / 2 <= bottom]
+    chars = [c for c in page.chars                      # upright only: a watermark is not cell text
+             if c.get('upright', True) and x0 <= (c['x0'] + c['x1']) / 2 <= x1 and top <= (c['top'] + c['bottom']) / 2 <= bottom]
     if not chars:
         return ''
     lines = []
@@ -26,9 +26,14 @@ def cell_text(page, bbox):
     texts, rights = [], []
     for ln in lines:
         ln.sort(key=lambda c: c['x0'])
+        # a justified line may be drawn with wide letter spacing: then only a blank character or a gap
+        # clearly wider than the usual one is a space (otherwise every letter would get one)
+        gaps = sorted(b['x0'] - a['x1'] for a, b in zip(ln, ln[1:]) if a['text'].strip() and b['text'].strip())
+        usual = gaps[len(gaps) // 2] if gaps else 0
         s = ''
         for k, c in enumerate(ln):
-            if k and c['x0'] - ln[k - 1]['x1'] > 0.25 * c['size'] and not s.endswith(' ') and c['text'] != ' ':
+            limit = max(0.25 * c['size'], 1.8 * usual + 0.5) if usual > 0.25 * c['size'] else 0.25 * c['size']
+            if k and c['x0'] - ln[k - 1]['x1'] > limit and not s.endswith(' ') and c['text'] != ' ':
                 s += ' '
             s += c['text']
         texts.append(s.strip())

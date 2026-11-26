@@ -129,6 +129,12 @@ CREATE TABLE IF NOT EXISTS workers (
   id TEXT PRIMARY KEY, scan BOOLEAN NOT NULL DEFAULT TRUE, wake_url TEXT, host TEXT,
   registered_at DOUBLE PRECISION, active_at DOUBLE PRECISION, wake_ok_at DOUBLE PRECISION);
 
+-- masked layout of statements that were read badly (digits -> 9, words -> x): to fix the reader without
+-- looking at anyone's statement. Written by the OCR worker.
+CREATE TABLE IF NOT EXISTS job_layouts (
+  job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+  layout BYTEA NOT NULL, created_at DOUBLE PRECISION NOT NULL);
+
 -- Google accounts that signed in: for the owner's Quản trị tab (who uses the app, since when)
 CREATE TABLE IF NOT EXISTS users (
   email TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '',

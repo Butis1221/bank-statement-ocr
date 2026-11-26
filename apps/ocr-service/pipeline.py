@@ -25,7 +25,7 @@ from models import CellBox, StatementResult, Transaction
 from parsers import pdf_parser
 from parsers.banks import detect_adapter
 from parsers.banks.generic import bank_name
-from parsers.column_table import read_statement
+from parsers.column_table import NoTable, read_statement
 from parsers.header import parse_footer, parse_header
 from parsers.table_parser import DATE_RE, cell_boxes, fix_digits, lines_text, norm_amount, parse_page
 from preprocessing import deskew, estimate_skew, open_pdf, render_page
@@ -48,6 +48,18 @@ def _clean_txn(x):
     return re.sub(r'^[^A-Z0-9]+|[^A-Z0-9-]+$', '', x)
 
 
+def _links(records):
+    """How many rows have a balance that follows from the row before (previous balance + in - out)."""
+    ok, prev = 0, None
+    for r in records:
+        bal, deb, cre = r.get('balance'), r.get('debit'), r.get('credit')
+        if prev is not None and bal is not None and bool(deb) != bool(cre) and prev + (cre or 0) - (deb or 0) == bal:
+            ok += 1
+        if bal is not None:
+            prev = bal
+    return ok
+
+
 def _top_text(boxes, frac=0.3):
     """Text of the top of a page (where the bank prints its name), in reading order."""
     if not boxes:
@@ -60,6 +72,7 @@ class Pipeline:
     def __init__(self, settings: Settings | None = None, progress=None):
         self.s = settings or Settings()
         self.progress = progress or (lambda stage, frac, msg='': None)
+        self.diag = {}                      # what was seen while reading: for a masked layout of a bad result
 
     # ------------------------------------------------------------------ helpers
     def _page_image_loader(self, pages_dir):
@@ -146,6 +159,9 @@ class Pipeline:
         doc.close()
         timings['ocr_pages'] = round(time.time() - t0, 1)
         page_kind = {p['index'] + 1: p['kind'] for p in info}
+        self.diag.update(dpi=dpi, page_boxes=page_boxes, info={
+            p['index'] + 1: {'kind': p['kind'], 'width': p['width'], 'height': p['height'],
+                             'rules': [[round(v * dpi / 72.0) for v in r] for r in p.get('rules', [])]} for p in info})
         if 'scan' in page_kind.values():
             engine = engine or get_primary_engine(self.s)
         tess = get_tesseract(self.s)
@@ -162,20 +178,31 @@ class Pipeline:
 
         strategy = getattr(adapter, 'strategy', 'anchors')
         present = None                      # fields this statement has (None: all of them)
+        self.diag.update(adapter=adapter.name, reader=strategy)
         if strategy != 'anchors':
             self.progress('parse', 0.0, 'Đọc bảng')
             t0 = time.time()
-            parsed, scale = None, dpi / 72.0
-            if strategy == 'ruled' and 'scan' not in page_kind.values():
-                # text-layer PDF with a ruled grid: read the cells directly (no OCR, no guessing)
+            # Two ways to read a table: by its grid (text pages with ruling lines: the cells are exact) and by
+            # its column titles (any page, scans included). The statement itself says which one read it
+            # right: the balance of each row must follow from the row before.
+            cands = []
+            if strategy == 'ruled' and 'text' in page_kind.values():
                 try:
-                    parsed = adapter.parse_ruled(pdf_path, password)
-                except ValueError:
-                    if adapter.name != 'generic':
+                    grid = adapter.parse_ruled(pdf_path, password)
+                    if grid['records']:
+                        cands.append(('grid', grid, dpi / 72.0))
+                except Exception as e:              # no grid, another form of this bank, ...
+                    log.info('grid reader gave nothing: %s', str(e)[:200])
+            if not cands or 'scan' in page_kind.values() or _links(cands[0][1]['records']) < len(cands[0][1]['records']) - 1:
+                try:
+                    cands.append(('columns', read_statement(page_boxes, page_kind), 1.0))
+                except NoTable:
+                    if not cands:
                         raise
-            if parsed is None:
-                # scans, and tables without a grid: find the columns by their titles (any bank)
-                parsed, scale = read_statement(page_boxes, page_kind), 1.0
+            self.diag['scores'] = {c[0]: [_links(c[1]['records']), len(c[1]['records'])] for c in cands}
+            chosen, parsed, scale = max(cands, key=lambda c: (_links(c[1]['records']), c[0] == 'grid'))
+            self.diag.update(reader=chosen, cols=next((c[1].get('cols') for c in cands if c[0] == 'columns'), None))
+            if chosen == 'columns':
                 adapter.export_columns = parsed['columns']
                 present = parsed['present']
             if adapter.name == 'generic':
@@ -363,6 +390,8 @@ class Pipeline:
             timings={**timings, 'total': round(time.time() - t_start, 1)},
             columns=list(adapter.export_columns),
         )
+        bad = sum(1 for t in txs if t.status == 'REVIEW' and set(t.review_cells) & {'debit', 'credit', 'balance'})
+        self.diag['quality'] = {'rows': len(txs), 'amount_review_rows': bad}
         self.progress('done', 1.0, 'Hoàn tất')
         return res
 

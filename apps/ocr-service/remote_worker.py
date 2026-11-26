@@ -240,6 +240,7 @@ def run_job(q: JobQueue, job: dict):
         if reason == 'cancelled':
             log.info('job %s cancelled', job_id)
             return
+        main.archive_layout(job_id, d)
         if rc != 0 or 'summary' not in result:
             q.fail(job_id, result.get('error') if reason is None and result.get('error') else main.failure_message(reason, rc, peak))
             log.info('job %s failed: %s', job_id, result.get('error') or reason or rc)

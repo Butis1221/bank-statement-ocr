@@ -314,7 +314,10 @@ def _date(text, ocr):
     text = _unglue(text)
     if ocr and re.search(r'\d', text):
         text = re.sub(r'[\dOoIlQ|]+(?:[/.\-][\dOoIlQ|]+){2}', lambda m: m.group(0).translate(DIGIT_FIX), text)
-    return parse_date(text.replace(' ', '') if re.fullmatch(r'[\d\s/.\-]+', text) else text)
+    d = parse_date(text)
+    if d is None and re.fullmatch(r'[\d\s/.\-]+', text):
+        d = parse_date(text.replace(' ', ''))       # OCR put a space inside the date ("0 1/07/2026")
+    return d
 
 
 def _amount(text, ocr):
@@ -422,6 +425,7 @@ def read_statement(page_boxes, page_kind):
                    if v is not None and ok and GROUPED.search(t2['text'])]
         _summary(p, amounts, footer, header)
     _settle_signs(records, header.get('opening_ocr_value'))
+    _settle_ids(records, cols)
     if not records:
         raise NoTable('Tìm thấy tiêu đề bảng nhưng không có dòng giao dịch nào (dòng bắt đầu bằng một ngày).')
     keys = {c['key']: c for c in cols if c['key']}
@@ -452,7 +456,7 @@ def read_statement(page_boxes, page_kind):
     extra_title = lambda c: ('Đối tác' if column_key(c['title'], True)[0] == 'party' else c['title']) if ocr_titles else c['title']
     columns += [(f'extra.c{j}', extra_title(c)) for j, c in enumerate(cols) if not c['key']]
     return {'header': header, 'footer': footer, 'records': records, 'columns': columns, 'present': present,
-            'bank': bank_name(above_text)}
+            'bank': bank_name(above_text), 'cols': cols}
 
 
 def _read_page(pno, lines, cols, h, ocr, header, footer, records):
@@ -499,7 +503,7 @@ def _read_page(pno, lines, cols, h, ocr, header, footer, records):
         return out
 
     movement_of = lambda c: amounts_in(c, {key_col[k] for k in ('debit', 'credit', 'amount') if k in key_col})
-    cur, last_y, prev, ended, start = None, None, None, False, len(records)
+    seq, prev, ended, seen_anchor = [], None, False, False
     for r in merged:
         c, ln = r['cells'], r['ln']
         p = flat(_text(ln['toks']))
@@ -509,11 +513,10 @@ def _read_page(pno, lines, cols, h, ocr, header, footer, records):
                 _summary(p, _loose_amounts(ln, ocr), footer, header)
             continue
         money = amounts_in(c, amount_cols)
-        movement = amounts_in(c, {key_col[k] for k in ('debit', 'credit', 'amount') if k in key_col})
+        movement = movement_of(c)
         if kind in ('opening', 'closing'):
             _summary(p, _loose_amounts(ln, ocr) or money, footer, header)
-            cur = None
-            if kind == 'closing' and len(records) > start:
+            if kind == 'closing' and seen_anchor:
                 break
             continue
         if not r['anchor'] and kind == 'totals':
@@ -525,25 +528,116 @@ def _read_page(pno, lines, cols, h, ocr, header, footer, records):
                 if not (deb or cre) and prev is not None:
                     deb = amounts_in(prev['cells'], {key_col['debit']}) if 'debit' in key_col else []
                     cre = amounts_in(prev['cells'], {key_col['credit']}) if 'credit' in key_col else []
+                    if seq and seq[-1] is prev:
+                        seq.pop()                    # that line held the totals, it is not part of a row
                 if deb:
                     footer['total_debit'] = deb[0][0]
                 if cre:
                     footer['total_credit'] = cre[0][0]
                 ended = True
                 continue
-        if r['anchor']:
-            cur = {'page': pno, 'rows': [r]}
-            records.append(cur)
-            last_y = ln['y1']
-        elif cur is not None and ln['y0'] - last_y < 0.9 * h:
-            cur['rows'].append(r)
-            last_y = ln['y1']
-        else:
-            cur = None
+        r['money'] = bool(money)
+        r['dates'] = {j for j in date_cols if j in c and _date(_text(c[j]), ocr)}
+        seq.append(r)
+        seen_anchor = seen_anchor or r['anchor']
         prev = r
-    for rec in records[start:]:
+    fixed = amount_cols | ({key_col['stt']} if 'stt' in key_col else set())
+    for rec in _group(seq, fixed, h, pno):
+        records.append(rec)
         _finish(rec, cols, bounds, key_col, h, ocr)
     return ended
+
+
+def _group(seq, fixed, h, pno):
+    """Lines of one page -> transactions ({'page', 'main': cells of the row itself, 'rows': its lines}).
+
+    A row is anchored on a line with a date. Cells of one row are not always on one line:
+      - a date cell with two lines (date over time) next to cells centred on the row puts the date a little
+        above the line that carries the other date and the amounts: a date-only line right next to a line with
+        amounts, with nothing in the same date / amount column, is the same row;
+      - a description taller than the row's other cells, centred, starts above the anchor: between two anchors
+        the lines are split at the widest vertical gap (the row border); when no gap stands out they all
+        continue the row above (cells aligned at the top, the usual case)."""
+    n = len(seq)
+    anchors = [i for i in range(n) if seq[i]['anchor']]
+    forced = {}                                       # date-only line -> the line with its amounts
+    for i in anchors:
+        r = seq[i]
+        if r['money']:
+            continue
+        for k in (i + 1, i - 1, i + 2, i - 2):        # the nearest lines, the one below first
+            if not (0 <= k < n) or not (seq[k]['anchor'] and seq[k]['money']) or k in forced:
+                continue
+            q = seq[k]
+            # same row: no date in the same date column, nothing in the same amount / number column
+            same_col = set(r['cells']) & set(q['cells']) & fixed
+            taken = any(forced.get(m) == k and seq[m]['dates'] & r['dates'] for m in forced)
+            if abs(q['ln']['yc'] - r['ln']['yc']) <= 1.6 * h and not (r['dates'] & q['dates']) and not same_col and not taken:
+                forced[i] = k
+                break
+    final = [i for i in anchors if i not in forced]
+    if not final:
+        return []
+    owner = dict(forced)
+    gap = lambda a, b: seq[b]['ln']['y0'] - seq[a]['ln']['y1']
+    splits = 0
+    spans = list(zip(final, final[1:]))
+    for a, b in spans:
+        mid = list(range(a + 1, b))
+        lo = max([i for i in mid if owner.get(i) == a], default=a)       # up to here: row a for sure
+        hi = min([i for i in mid if owner.get(i) == b], default=b)       # from here: row b for sure
+        for i in mid:
+            if i <= lo:
+                owner.setdefault(i, a)
+            elif i >= hi:
+                owner.setdefault(i, b)
+        free = [i for i in mid if lo < i < hi]
+        if not free:
+            continue
+        chain = [lo] + free + [hi]
+        gaps = [gap(chain[k], chain[k + 1]) for k in range(len(chain) - 1)]
+        cut = len(gaps) - 1                            # default: everything continues row a
+        widest = max(range(len(gaps)), key=lambda k: gaps[k])
+        if widest != cut and gaps[widest] > 1.3 * max(gaps[cut], 0) + 0.15 * h:
+            cut = widest
+            splits += 1
+        for k, i in enumerate(free):
+            owner[i] = a if k < cut else b
+    centred = splits >= max(1, 0.2 * len(spans)) or any(k > i for i, k in forced.items())
+    for i in range(final[0] - 1, -1, -1):             # above the first row: only when rows do start above their anchor
+        if i in owner:
+            continue
+        if centred and gap(i, i + 1) < 0.9 * h and owner.get(i + 1, final[0] if i + 1 == final[0] else None) == final[0]:
+            owner[i] = final[0]
+        else:
+            break
+    for i in range(final[-1] + 1, n):                 # below the last row
+        owner.setdefault(i, final[-1])
+    recs = []
+    for a in final:
+        mine = sorted([i for i, o in owner.items() if o == a] + [a])
+        keep = [a]
+        for i in [i for i in mine if i > a]:          # a wide gap ends the row (page footer, notes)
+            if i in forced or gap(keep[-1], i) < 0.9 * h:
+                keep.append(i)
+            else:
+                break
+        up = [a]
+        for i in reversed([i for i in mine if i < a]):
+            if i in forced or gap(i, up[-1]) < 0.9 * h:
+                up.append(i)
+            else:
+                break
+        rows = [seq[i] for i in sorted(set(keep + up))]
+        main = dict(seq[a]['cells'])
+        for i, k in forced.items():                   # the date (and row number) of the date-only line
+            if k == a:
+                for j in seq[i]['dates']:             # the date first: the cell may also hold the time below it
+                    main[j] = seq[i]['cells'][j] + [t for t in main.get(j, []) if t not in seq[i]['cells'][j]]
+                for j in set(seq[i]['cells']) & fixed:
+                    main.setdefault(j, seq[i]['cells'][j])
+        recs.append({'page': pno, 'rows': rows, 'main': main})
+    return recs
 
 
 NUMBER_IN_TEXT = re.compile(r'[-+(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?\)?')
@@ -576,7 +670,7 @@ def _loose_amounts(ln, ocr):
 
 def _finish(rec, cols, bounds, key_col, h, ocr):
     rows = rec.pop('rows')
-    first = rows[0]['cells']
+    first = rec.pop('main')
     per_col = {}
     for r in rows:
         for j, ts in r['cells'].items():
@@ -661,6 +755,32 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
         'txn_id': re.sub(r'\s+', ' ', seq).strip(), 'description': desc.strip(), 'extra': extra,
         'confidence': {'txn_id': score('seq'), 'description': score('desc')}, 'bboxes': bboxes,
     })
+
+
+def _settle_ids(records, cols):
+    """A statement may have two code columns ("Mã giao dịch" = kind of transaction, "Số chứng từ" = its number).
+    The transaction id is the one whose values differ from row to row: if the column taken as the id mostly
+    repeats and another unnamed column does not, they change places."""
+    seq = next((j for j, c in enumerate(cols) if c['key'] == 'seq'), None)
+    if seq is None or len(records) < 4:
+        return
+
+    def distinct(values):
+        vals = [v for v in values if v]
+        return len(set(vals)) / len(vals) if len(vals) >= 0.6 * len(records) else 0.0
+
+    if distinct(r['txn_id'] for r in records) >= 0.6:
+        return
+    best = max(((distinct(r['extra'].get(f'c{j}') for r in records), j) for j, c in enumerate(cols) if not c['key']), default=(0, None))
+    if best[0] < 0.9 or not all(re.fullmatch(r'[\w.\-/ ]{3,40}', r['extra'].get(f'c{best[1]}') or 'xxx') for r in records):
+        return
+    j = best[1]
+    cols[seq]['key'], cols[j]['key'] = None, 'seq'
+    for r in records:
+        old_id, r['txn_id'] = r['txn_id'], r['extra'].pop(f'c{j}', '')
+        if old_id:
+            r['extra'][f'c{seq}'] = old_id
+        r['bboxes'].pop('txn_id', None)
 
 
 def _settle_signs(records, opening):

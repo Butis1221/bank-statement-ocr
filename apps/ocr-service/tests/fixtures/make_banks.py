@@ -351,3 +351,127 @@ if __name__ == '__main__':
     for name in LAYOUTS:
         write(name, out / f'{name}.pdf')
         print(out / f'{name}.pdf')
+
+
+# ---------------------------------------------------------------------- a real-world shape that broke the reader
+def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PHÁT TRIỂN VIỆT NAM (BIDV)', grid=True):
+    """Landscape statement with the traits of a monthly e-statement that was read badly:
+      - page 1 is a cover with little on it, the last page holds only the totals (few numbers on both);
+      - full grid; the "Ngày giao dịch" cell has two lines (date over time) while the other cells are centred
+        on the row, so the value date and the amounts sit half a line below the booking date;
+      - long descriptions wrap, and every line but the last is justified with wide letter spacing.
+    Returns (transactions, opening)."""
+    from reportlab.lib.pagesizes import landscape
+    W, H = landscape(A4)
+    tx, opening = make_transactions(n=n, seed=seed)
+    name = font()[0]
+    c = canvas.Canvas(str(path), pagesize=(W, H))
+
+    def text(x, y, s, size=7, align='left', space=0):
+        c.setFont(name, size)
+        s = txt(s)
+        if align == 'right':
+            c.drawRightString(x, H - y, s)
+        elif align == 'center':
+            c.drawCentredString(x, H - y, s)
+        else:
+            c.drawString(x, H - y, s, charSpace=space)
+
+    def hline(x0, x1, y):
+        c.setLineWidth(0.4)
+        c.line(x0, H - y, x1, H - y)
+
+    def vline(x, y0, y1):
+        c.setLineWidth(0.4)
+        c.line(x, H - y0, x, H - y1)
+
+    # page 1: cover
+    text(30, 50, bank_line, 11)
+    text(W / 2, 90, 'SAO KÊ TÀI KHOẢN TIỀN GỬI KHÁCH HÀNG / ACCOUNT STATEMENT', 12, 'center')
+    text(30, 130, 'Số tài khoản/Account No: 6801000123', 9)
+    text(30, 146, 'Tên tài khoản/Account name: CÔNG TY TNHH MẪU', 9)
+    text(30, 162, 'Loại tiền/Currency: VND', 9)
+    text(30, 178, f"Từ ngày/From Date: {tx[0]['booking_date'].replace(day=1):%d/%m/%Y} Đến ngày/To Date: 31/12/2026", 9)
+    c.showPage()
+
+    cols = [('STT', 20, 45), ('Ngày giao dịch\n(Trans. Date)', 45, 105), ('Ngày hiệu lực\n(Value Date)', 105, 160),
+            ('Mã giao dịch\n(Trans.Code)', 160, 200), ('Phát sinh nợ\n(Debit)', 200, 275), ('Phát sinh có\n(Credit)', 275, 350),
+            ('Số dư\n(Balance)', 350, 430), ('Số chứng từ\n(SEQ No.)', 430, 480), ('Mã GDV\n(Teller ID)', 480, 525),
+            ('Mã CN\n(Branch)', 525, 565), ('Diễn giải\n(Remark)', 565, 822)]
+    x0, x1 = cols[0][1], cols[-1][2]
+    lh = 9.0
+
+    def grid_row(y_top, y_bot, merged_to=None):
+        hline(x0, x1, y_bot)
+        if not grid:
+            return
+        for _, a, _b in cols:
+            if merged_to is None or a <= x0 or a >= merged_to:
+                vline(a, y_top, y_bot)
+        vline(x1, y_top, y_bot)
+
+    def money2(v):
+        return '' if v is None else f'{v:,}.00'
+
+    def header(y):
+        hline(x0, x1, y)
+        for title, a, b in cols:
+            for k, ln in enumerate(title.split('\n')):
+                text((a + b) / 2, y + 10 + k * lh, ln, 6.5, 'center')
+        grid_row(y, y + 26)
+        return y + 26
+
+    def label_row(y, label, deb=None, cre=None, bal=None):
+        text(x0 + 3, y + 11, label)
+        text(275 - 3, y + 11, money2(deb), align='right')
+        text(350 - 3, y + 11, money2(cre), align='right')
+        text(430 - 3, y + 11, money2(bal), align='right')
+        grid_row(y, y + 16, merged_to=200)
+        return y + 16
+
+    y = header(40)
+    y = label_row(y, 'Số dư đầu kỳ/Opening balance', bal=opening)
+    for i, t in enumerate(tx):
+        t['stt'] = i + 1
+        t['code'] = ['TF', 'CASH', 'INT', 'FEE'][i % 4]
+        lines, cur = [], ''
+        for word in t['description'].split(' '):
+            if cur and len(cur) + 1 + len(word) > 28:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = (cur + ' ' + word).strip()
+        lines.append(cur)
+        h_row = max(2, len(lines)) * lh + 8
+        if y + h_row > H - 30:                        # next page, header again
+            c.showPage()
+            y = header(40)
+        mid = y + h_row / 2 + 2.5                     # baseline of a single centred line
+        text((20 + 45) / 2, mid, str(t['stt']), align='center')
+        text(75, mid - lh / 2, f"{t['booking_date']:%d/%m/%Y}", align='center')
+        text(75, mid + lh / 2, t['time'], align='center')
+        text(132.5, mid, f"{t['value_date']:%d/%m/%Y}", align='center')
+        text(180, mid, t['code'], align='center')
+        text(275 - 3, mid, money2(t['debit']), align='right')
+        text(350 - 3, mid, money2(t['credit']), align='right')
+        text(430 - 3, mid, money2(t['balance']), align='right')
+        text(455, mid, t['txn_id'].replace('.', ''), align='center')
+        text(502.5, mid, '990123', align='center')
+        text(545, mid, '680', align='center')
+        top = mid - (len(lines) - 1) * lh / 2
+        for k, ln in enumerate(lines):
+            last = k == len(lines) - 1
+            text(568, top + k * lh, ln, space=0 if last else 3.6)     # justified lines: wide letter spacing
+        grid_row(y, y + h_row)
+        y += h_row
+    # last page: only the totals
+    c.showPage()
+    y = header(40)
+    y = label_row(y, 'Cộng phát sinh/Total Amount', deb=sum(t['debit'] or 0 for t in tx), cre=sum(t['credit'] or 0 for t in tx))
+    y = label_row(y, 'Số dư cuối kỳ/Closing balance', bal=tx[-1]['balance'])
+    text(600, y + 60, 'Kiểm soát viên', 9)
+    c.showPage()
+    c.save()
+    for t in tx:
+        t['txn_id'] = t['txn_id'].replace('.', '')
+    return tx, opening

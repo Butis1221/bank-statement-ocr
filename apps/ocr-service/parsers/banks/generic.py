@@ -101,6 +101,7 @@ def column_match(title, fuzzy=False):
         for ph in phrases:
             n = len(ph.split())
             pq = ph.replace(' ', '')
+            slip = 0
             if f' {ph} ' in padded:
                 if ph in SHORT and not (p.startswith(ph + ' ') or p == ph or len(words) <= n + 1):
                     continue
@@ -108,12 +109,15 @@ def column_match(title, fuzzy=False):
                 continue
             elif pq in q:
                 pass
-            elif not (fuzzy and len(pq) >= 6 and near(pq, q, len(pq) // 6)):
+            elif fuzzy and len(pq) >= 6 and near(pq, q, len(pq) // 6):
+                slip = 12                       # a near match never beats an exact one ("Phát sinh có" is not "... nợ")
+            else:
                 continue
-            score = n * 10 + len(ph) - (5 if key in GENERIC_KEYS else 0)
+            score = n * 10 + len(ph) - (5 if key in GENERIC_KEYS else 0) - slip
             if score > best[1]:
                 best = (key, score, ph)
-            break                               # this key's most specific phrase
+            if not slip:
+                break                           # this key's most specific phrase (keep looking after a near match)
     return best
 
 
@@ -330,10 +334,12 @@ class GenericRuledAdapter(BankAdapter):
 
         cols, records, footer = None, [], {}
         auto_stt = 0
+        id_cols = []                            # every column whose title reads like a transaction / document number
         for page, texts, boxes in read_tables(path, password):
             h = classify_header(texts)
             if h:
                 cols = h
+                id_cols = [j for j, t in enumerate(texts) if column_match(t or '', True)[0] == 'seq']
                 continue
             if cols is None:
                 continue
@@ -367,12 +373,25 @@ class GenericRuledAdapter(BankAdapter):
                 'amount_ok': {'debit': deb_ok, 'credit': cre_ok, 'balance': bal_ok},
                 'raw': {'debit': cell('debit'), 'credit': cell('credit'), 'balance': cell('balance')},
                 'txn_id': cell('seq'), 'description': cell('desc'), 'extra': {},
+                '_ids': {j: texts[j].strip() for j in id_cols if j < len(texts)},
                 'bboxes': {name: boxes[cols[k]] for name, k in
                            (('booking_date', 'booking'), ('time', 'booking'), ('value_date', 'value'),
                             ('debit', 'debit'), ('credit', 'credit'), ('balance', 'balance'),
                             ('txn_id', 'seq'), ('description', 'desc'))
                            if k in cols and cols[k] < len(boxes) and boxes[cols[k]]},
             })
+        # two code columns ("Mã giao dịch" = kind, "Số chứng từ" = number): the id is the one that differs per row
+        def distinct(vals):
+            vals = [v for v in vals if v]
+            return len(set(vals)) / len(vals) if len(vals) >= 0.6 * len(records) else 0.0
+        if len(records) >= 4 and distinct(r['txn_id'] for r in records) < 0.6:
+            ratio, j = max(((distinct(r['_ids'].get(j) for r in records), j) for j in id_cols), default=(0, None))
+            if ratio >= 0.9:
+                for r in records:
+                    r['txn_id'] = r['_ids'].get(j, '')
+                    r['bboxes'].pop('txn_id', None)
+        for r in records:
+            r.pop('_ids', None)
         if not records:
             raise ValueError('Chưa đọc được bố cục sao kê này (không tìm thấy bảng giao dịch có tiêu đề Ngày / Nợ / Có / '
                              'Diễn giải). Gửi file mẫu để bổ sung adapter cho ngân hàng này.')

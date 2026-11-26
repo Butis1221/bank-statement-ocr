@@ -66,6 +66,12 @@ class Archive(Db):
                           template_file = EXCLUDED.template_file, updated_at = EXCLUDED.updated_at""",
                    (job_id, gzip.compress(result_json, 6), template_json, template_file, time.time()))
 
+    def save_layout(self, job_id: str, layout_gz: bytes):
+        """The masked layout of a badly read statement (diagnostics.py); goes away with the job."""
+        self._exec("""INSERT INTO job_layouts (job_id, layout, created_at) VALUES (%s, %s, %s)
+                      ON CONFLICT (job_id) DO UPDATE SET layout = EXCLUDED.layout, created_at = EXCLUDED.created_at""",
+                   (job_id, layout_gz, time.time()))
+
     def load(self, job_id: str):
         """(result_json bytes, template_json str, template_file bytes | None), or None."""
         row = self._exec('SELECT result, template, template_file FROM job_results WHERE job_id = %s', (job_id,), fetch=True)

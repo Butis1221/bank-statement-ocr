@@ -68,6 +68,18 @@ def archive_job(job_id: str, d: Path):
         log.error('job %s: result not saved to the history: %s', job_id, e)
 
 
+def archive_layout(job_id: str, d: Path):
+    """Keep the masked layout of a statement that was read badly (see diagnostics.py)."""
+    f, a = d / 'layout.json.gz', archive()
+    if a is None or not f.exists():
+        return
+    try:
+        a.save_layout(job_id, f.read_bytes())
+        log.info('job %s: masked layout kept for diagnostics', job_id)
+    except Exception as e:
+        log.warning('job %s: masked layout not saved: %s', job_id, e)
+
+
 def job_dir(job_id: str) -> Path:
     d = JOBS / job_id
     if not (len(job_id) == 32 and all(c in '0123456789abcdef' for c in job_id)) or not d.is_dir():
@@ -223,6 +235,7 @@ def run_claimed(q, job: dict):
             q.handoff(job_id, result['handoff'], 'Bản scan: đang chờ máy xử lý OCR nhận tệp')
             log.info('job %s handed off (needs %s)', job_id, result['handoff'])
             return
+        archive_layout(job_id, d)
         if rc == 0 and 'summary' in result:
             archive_job(job_id, d)
             q.finish(job_id, {**result['summary'], 'worker': {'peak_rss_mb': round(peak), 'seconds': round(secs, 1)}})
