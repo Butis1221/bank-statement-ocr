@@ -82,3 +82,19 @@ def test_unverifiable_row_is_left_for_a_human():
     txs = resolve(mk(rows), OPEN)
     assert txs[2].status == 'REVIEW' and 'balance' in txs[2].review_cells
     assert not txs[2].suggestions
+
+
+def test_no_opening_balance_does_not_crash():
+    """A statement whose opening balance cannot be read (and row 1 has no amount) is checked from the
+    first readable balance on, instead of failing the whole file."""
+    from models import Transaction
+    from validators.balance import resolve
+    txs = [Transaction(stt=1, page=1, ocr_raw={'debit': None, 'credit': None, 'balance': 1_000_000}),
+           Transaction(stt=2, page=1, ocr_raw={'debit': 200_000, 'credit': None, 'balance': 800_000}),
+           Transaction(stt=3, page=1, ocr_raw={'debit': None, 'credit': None, 'balance': None}),
+           Transaction(stt=4, page=1, ocr_raw={'debit': None, 'credit': 50_000, 'balance': 850_000})]
+    resolve(txs, None)
+    assert txs[0].status == 'REVIEW' and txs[0].balance == 1_000_000
+    assert txs[1].status == 'OK' and txs[1].balance == 800_000
+    assert txs[2].status == 'REVIEW'
+    resolve([Transaction(stt=1, page=1, ocr_raw={'debit': None, 'credit': None, 'balance': None})], None)

@@ -61,6 +61,16 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
         t = txs[i]
         d, c, b = _first_pass(t)
         s = signed_amount(d, c)
+        if prev is None:
+            # no balance to start from (opening not printed / not read, and row 1 cannot give it): this row
+            # cannot be checked; keep what was read, ask a human, and start the chain from its balance
+            t.debit, t.credit, t.balance = d, c, b
+            _mark_review(t, 'balance', None, 'Chưa có số dư trước đó (số dư đầu kỳ không đọc được) để kiểm tra dòng này.')
+            if s is None and 'debit' not in t.review_cells:
+                t.review_cells.append('debit')
+            prev = b
+            i += 1
+            continue
         if b is not None and s is not None and prev + s == b:
             t.debit, t.credit, t.balance = d, c, b
             prev = b
