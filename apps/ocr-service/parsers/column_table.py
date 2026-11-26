@@ -23,7 +23,7 @@ import numpy as np
 from models import money_text
 
 from parsers.banks.generic import (CLOSING_RE, COLUMN_PHRASES, OPENING_RE, SHORT, TOTAL_CREDIT_RE, TOTAL_DEBIT_RE,
-                                   TOTALS_RE, bank_name, column_key, flat, header_info, near, parse_amount,
+                                   TOTALS_RE, bank_name, column_key, column_match, flat, header_info, near, parse_amount,
                                    parse_date, resolve_keys, table_ok, title_plain)
 
 AMOUNT_KEYS = ('debit', 'credit', 'balance', 'amount')
@@ -442,9 +442,21 @@ def read_statement(page_boxes, page_kind):
         present.add('txn_id')
     ocr_titles = any(v == 'scan' for v in page_kind.values())
     title = lambda k, d: keys[k]['title'] if k in keys and not ocr_titles else d
+    # a column of 1, 2, 3... whose title OCR misread ("LIS" for "STT") is the row number all the same
+    for j, c in enumerate(cols):
+        if not c['key'] and 'stt' not in keys and _counts_rows(records, f'c{j}'):
+            c['key'] = 'stt'
+            keys['stt'] = c
+            for i, r in enumerate(records):
+                r['stt_printed'] = int(re.sub(r'\D', '', r['extra'].pop(f'c{j}', '') or '0') or 0) or None
     # Excel columns in the statement's own order (titles as printed on text pages), so the output reads like the
     # statement and its Nợ / Có / Số dư columns sit side by side as they do there
-    extra_title = lambda c: ('Đối tác' if column_key(c['title'], True)[0] == 'party' else c['title']) if ocr_titles else c['title']
+    def extra_title(c):
+        """A column VERA does not use: its printed title, or a clean name when OCR garbled it."""
+        if not ocr_titles:
+            return c['title']
+        _, _, ph = column_match(c['title'], True)
+        return CANON.get(ph, c['title'])
     std = {'stt': ('stt', 'STT'), 'seq': ('txn_id', 'Số GD / chứng từ'), 'desc': ('description', 'Diễn giải'),
            'debit': ('debit', 'Rút / Nợ'), 'credit': ('credit', 'Gửi / Có'), 'balance': ('balance', 'Số dư')}
     columns = []
@@ -462,6 +474,8 @@ def read_statement(page_boxes, page_kind):
             columns.append((std[k][0], title(k, std[k][1])))
         elif not k:
             columns.append((f'extra.c{j}', extra_title(c)))
+    # a column nothing was read in (a row-number column OCR merged into its neighbour) is left out
+    columns = [(f, t) for f, t in columns if not f.startswith('extra.') or any(r['extra'].get(f[6:]) for r in records)]
     have = {f for f, _ in columns}
     columns += [d for d in (('description', 'Diễn giải'), ('debit', 'Rút / Nợ'), ('credit', 'Gửi / Có'), ('balance', 'Số dư'))
                 if d[0] not in have]
@@ -762,6 +776,21 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
         'txn_id': re.sub(r'\s+', ' ', seq).strip(), 'description': desc.strip(), 'extra': extra,
         'confidence': {'txn_id': score('seq'), 'description': score('desc')}, 'bboxes': bboxes,
     })
+
+
+CANON = {'MA GIAO DICH': 'Mã giao dịch', 'MA GD': 'Mã giao dịch', 'SO CHUNG TU': 'Số chứng từ', 'SO CT': 'Số chứng từ',
+         'MA GDV': 'Mã GDV', 'TELLER': 'Mã GDV', 'MA CN': 'Mã CN', 'BRANCH': 'Mã CN', 'CHI NHANH': 'Chi nhánh',
+         'DOI TAC': 'Đối tác', 'REMITTER': 'Đối tác', 'DOI UNG': 'Đối ứng', 'TAI KHOAN DOI UNG': 'Tài khoản đối ứng',
+         'NGUOI HUONG': 'Người hưởng', 'BENEFICIARY': 'Người hưởng', 'SO THAM CHIEU': 'Số tham chiếu',
+         'REFERENCE': 'Số tham chiếu', 'LOAI GIAO DICH': 'Loại giao dịch', 'KENH GIAO DICH': 'Kênh giao dịch', 'FEE': 'Phí'}
+
+
+def _counts_rows(records, key):
+    """True when a column holds the row numbers 1, 2, 3... (in at least 80% of the rows)."""
+    if len(records) < 3:
+        return False
+    hits = sum(1 for i, r in enumerate(records) if re.sub(r'\D', '', r['extra'].get(key) or '') == str(i + 1))
+    return hits >= 0.8 * len(records)
 
 
 def _settle_ids(records, cols):
