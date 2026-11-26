@@ -120,6 +120,15 @@ func (o *OCR) Health(ctx context.Context) string {
 	return o.health
 }
 
+// Wake tells the local OCR worker that a job is waiting (it sleeps without polling when idle).
+func (o *OCR) Wake() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if resp, err := o.do(ctx, http.MethodPost, "/internal/wake", "", nil); err == nil {
+		resp.Body.Close()
+	}
+}
+
 func (o *OCR) postJSON(ctx context.Context, path string, body []byte) ([]byte, error) {
 	return o.call(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
 }

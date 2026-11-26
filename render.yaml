@@ -15,7 +15,7 @@ services:
     region: singapore
     dockerfilePath: ./deploy/single/Dockerfile
     dockerContext: .
-    healthCheckPath: /health
+    healthCheckPath: /ping            # light: does not wake the database
     autoDeploy: true
     envVars:
       - key: DATABASE_URL            # Neon → Connection string (pooled), ends with ?sslmode=require

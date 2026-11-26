@@ -240,10 +240,15 @@ def run_claimed(q, job: dict):
         stop.set()
 
 
+_wake = threading.Event()     # set by POST /internal/wake (the API got a job) to end an idle sleep
+IDLE_SLEEP_AFTER = float(os.environ.get('WORKER_IDLE_SLEEP_AFTER', '300'))   # seconds without a job
+IDLE_SAFETY_POLL = float(os.environ.get('WORKER_IDLE_SAFETY_POLL', '1800'))
+
+
 def worker_loop(n: int):
     q = JobQueue(settings.database_url, f'{socket.gethostname()}-{n}')
     log.info('worker %s waiting for jobs', q.worker)
-    idle = 0.5
+    idle, last_job = 0.5, time.time()
     while True:
         try:
             job = q.claim(scan=settings.allow_scan, defer=settings.queue_defer)
@@ -252,11 +257,20 @@ def worker_loop(n: int):
             time.sleep(3)
             continue
         if not job:
+            if IDLE_SLEEP_AFTER > 0 and time.time() - last_job > IDLE_SLEEP_AFTER:
+                # nothing for a while: stop polling and close the connection so the database can scale
+                # to zero; the API wakes us when a job arrives (and a slow safety poll catches a lost wake-up)
+                q.close()
+                _wake.wait(IDLE_SAFETY_POLL)
+                _wake.clear()
+                last_job, idle = time.time(), 0.5
+                continue
             time.sleep(idle)
             idle = min(idle * 1.5, 2.0)              # back off a little while the queue is empty
             continue
-        idle = 0.5
+        idle, last_job = 0.5, time.time()
         run_claimed(q, job)
+        last_job = time.time()
 
 
 @asynccontextmanager
@@ -283,6 +297,12 @@ app = FastAPI(title='OCR worker (internal)', version='0.3.0', lifespan=lifespan,
 @app.get('/health')
 def health():
     return {'ok': True, 'workers': sum(t.is_alive() for t in _workers), 'queue': bool(settings.database_url)}
+
+
+@app.post('/internal/wake', dependencies=[Depends(internal_only)])
+def wake_workers():
+    _wake.set()
+    return {'ok': True}
 
 
 @app.get('/internal/meta', dependencies=[Depends(internal_only)])

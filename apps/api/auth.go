@@ -242,7 +242,10 @@ func (a *App) gate(next http.Handler) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), userKey, u))
 			a.noteActivity(u)
 		}
-		open := p == "/" || p == "/health" || p == "/privacy" || p == "/terms" || p == "/favicon.ico" ||
+		if p != "/ping" && p != "/health" && !strings.HasPrefix(p, "/static/") {
+			a.markActive() // a person or a worker: background checks run at full pace for a while
+		}
+		open := p == "/" || p == "/health" || p == "/ping" || p == "/privacy" || p == "/terms" || p == "/favicon.ico" ||
 			strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/auth/") ||
 			strings.HasPrefix(p, "/worker/") // remote OCR workers: checked against WORKER_TOKEN in the handlers
 		if u != nil || !a.authRequired() || open {

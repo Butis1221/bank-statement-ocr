@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,8 @@ type App struct {
 
 	pages map[string][]byte // public pages with the settings filled in: landing, privacy, terms
 	seen  sync.Map          // e-mail -> time of the last "last seen" write (see noteActivity)
+
+	lastActive atomic.Int64 // unix nanos of the last request from a person or a worker (see quiet)
 }
 
 func newApp(cfg Config, store Store, ocr *OCR) *App {
@@ -94,6 +97,7 @@ func failErr(w http.ResponseWriter, err error) {
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", a.health)
+	mux.HandleFunc("GET /ping", a.ping)
 	mux.HandleFunc("GET /{$}", a.page("landing"))
 	mux.HandleFunc("GET /privacy", a.page("privacy"))
 	mux.HandleFunc("GET /terms", a.page("terms"))
@@ -184,19 +188,49 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 
 // maintenance deletes expired jobs (uploaded statements are personal financial data) and puts
 // jobs of dead workers back in the queue.
+// ping keeps the instance awake (scheduled requests in working hours) and answers Render's health
+// check. It touches nothing else: the database may sleep meanwhile (Neon scales to zero when idle).
+func (a *App) ping(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok"))
+}
+
+// quietAfter: with no request from a person or a worker for this long, the background checks below
+// slow down to one round every quietEvery, so an awake instance does not keep the database awake.
+const (
+	quietAfter = 10 * time.Minute
+	quietEvery = 30 * time.Minute
+)
+
+func (a *App) markActive() { a.lastActive.Store(time.Now().UnixNano()) }
+
+func (a *App) quiet() bool {
+	return time.Since(time.Unix(0, a.lastActive.Load())) > quietAfter
+}
+
 func (a *App) maintenance(ctx context.Context) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
+	a.markActive()
 	n := 0
+	var lastQuietRound time.Time
 	for {
-		a.nudgeRemote(ctx)
-		if n%3 == 0 {
+		if !a.quiet() {
+			a.nudgeRemote(ctx)
+			if n%3 == 0 {
+				a.requeueStale(ctx)
+			}
+			if n%12 == 0 {
+				a.cleanup(ctx)
+			}
+			n++
+		} else if time.Since(lastQuietRound) > quietEvery {
+			lastQuietRound = time.Now()
+			a.nudgeRemote(ctx)
 			a.requeueStale(ctx)
-		}
-		if n%12 == 0 {
 			a.cleanup(ctx)
 		}
-		n++
 		select {
 		case <-ctx.Done():
 			return
@@ -219,6 +253,9 @@ func (a *App) requeueStale(ctx context.Context) {
 		log.Printf("requeue: %v", err)
 	} else if re+failed > 0 {
 		log.Printf("stale jobs: %d back in the queue, %d failed", re, failed)
+		if re > 0 {
+			go a.ocr.Wake()
+		}
 	}
 }
 

@@ -49,8 +49,35 @@ INPUT_FILES = {'input.pdf', 'template.json', 'template.bin'}
 RESULT_RE = re.compile(r'^(result\.json|preview\.json|template\.json|template\.bin|output\.xlsx|output\.xls|'
                        r'pages/p[0-9]{2,4}\.jpg|crops/[A-Za-z0-9_\-]{1,80}\.png)$')
 
+# keep the deployment awake in working hours (Render's free instance sleeps after 15 min without a request)
+KEEP_AWAKE_HOURS = os.environ.get('KEEP_AWAKE_HOURS', '7-21')          # local time, start-end; "off" disables
+KEEP_AWAKE_EVERY = float(os.environ.get('KEEP_AWAKE_EVERY', '600'))
+
 wake = threading.Event()
 stopping = threading.Event()
+
+
+def keep_awake():
+    """GET <API_URL>/ping every KEEP_AWAKE_EVERY seconds inside KEEP_AWAKE_HOURS. /ping touches nothing but the
+    web process, so the database still sleeps when nobody works."""
+    try:
+        start, end = (int(x) for x in KEEP_AWAKE_HOURS.split('-'))
+    except ValueError:
+        log.info('keep-awake off')
+        return
+    log.info('keep-awake: %s/ping every %.0f min, %02d:00-%02d:00', API_URL, KEEP_AWAKE_EVERY / 60, start, end)
+    inside = None
+    while not stopping.is_set():
+        now_in = start <= time.localtime().tm_hour < end
+        if now_in != inside:
+            log.info('keep-awake: %s', 'working hours, keeping the server awake' if now_in else 'outside working hours, letting it sleep')
+            inside = now_in
+        if now_in:
+            try:
+                httpx.get(f'{API_URL}/ping', timeout=90)       # a sleeping instance takes up to a minute to answer
+            except Exception as e:
+                log.warning('keep-awake ping failed: %s', e)
+        stopping.wait(KEEP_AWAKE_EVERY)
 
 
 # ------------------------------------------------------------------ wake-up endpoint behind a tunnel
@@ -265,6 +292,7 @@ def serve():
 
     tunnel = Tunnel(server.server_address[1], registered)
     tunnel.start()
+    threading.Thread(target=keep_awake, daemon=True, name='keep-awake').start()
 
     def stop(*_):
         stopping.set()

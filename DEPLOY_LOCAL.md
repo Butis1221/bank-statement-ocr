@@ -321,6 +321,12 @@ Chạy thử: `./scripts/remote_worker.sh` (log ra màn hình; Ctrl+C để dừ
 Cho chạy lâu dài (macOS): clone repo vào một chỗ cố định (ví dụ `~/.saoke-worker/app`), đặt `.env.worker` vào đó, rồi
 `./scripts/install_remote_worker_macos.sh`. Worker thành LaunchAgent: tự chạy khi đăng nhập, tự khởi động lại nếu dừng,
 log ở `~/.saoke-worker/worker.log`. Cập nhật: `git pull` trong thư mục đó rồi chạy lại script. Gỡ: thêm `--uninstall`.
+
+**Giữ máy chủ Render thức trong giờ làm việc.** Bản Render miễn phí ngủ sau 15 phút không có request (lần mở sau chờ ~50 giây).
+Máy OCR trên Mac gửi `GET <API_URL>/ping` mỗi 10 phút trong khung `KEEP_AWAKE_HOURS` (giờ máy, mặc định `7-21`; `off` để tắt;
+`KEEP_AWAKE_EVERY` = số giây giữa hai lần). `/ping` không chạm database. Khi không có ai dùng quá 10 phút, máy chủ chỉ kiểm tra
+database 30 phút một lần, worker trong máy chủ ngừng hỏi hàng đợi và đóng kết nối, nên Neon vẫn được ngủ. Giữ thức 7:00–21:00
+tốn ~430 giờ/tháng trong 750 giờ miễn phí của workspace Render (dùng chung cho mọi dịch vụ free).
 Máy ngủ thì worker cũng ngừng; bản scan chờ đến khi máy thức. Muốn máy không ngủ khi cắm sạc: System Settings → Battery → Options.
 
 Kết quả đo ngày 25/11/2026 (Mac Apple Silicon 8 nhân, bản scan giả lập 4 trang, 117 giao dịch):

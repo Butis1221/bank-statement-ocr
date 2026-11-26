@@ -149,6 +149,7 @@ func newPGStore(ctx context.Context, cfg Config) (*pgStore, error) {
 		return nil, fmt.Errorf("DATABASE_URL: %w", err)
 	}
 	pc.MaxConns = int32(cfg.DBMaxConns)
+	pc.MaxConnIdleTime = 2 * time.Minute // idle: no open connection, so the database can scale to zero
 	// no server-side prepared statements: works behind Supabase's transaction pooler too
 	pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	db, err := pgxpool.NewWithConfig(ctx, pc)

@@ -1018,3 +1018,14 @@ func TestAdminUsage(t *testing.T) {
 	r2, err := http.DefaultClient.Do(req)
 	want(t, err == nil && r2.StatusCode == 200, "admin password: %v %v", err, r2)
 }
+
+func TestPingIsOpenAndLight(t *testing.T) {
+	g := newRig(t, withGoogle)
+	resp, body := g.do(g.client(), "GET", "/ping", nil)
+	want(t, resp.StatusCode == 200 && body == "ok", "ping without sign-in: %d %q", resp.StatusCode, body)
+	g.app.lastActive.Store(time.Now().Add(-time.Hour).UnixNano())
+	g.do(g.client(), "GET", "/ping", nil)
+	want(t, g.app.quiet(), "pings do not count as activity")
+	g.do(g.client(), "GET", "/api/templates", nil)
+	want(t, !g.app.quiet(), "a request from a person does")
+}

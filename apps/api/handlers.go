@@ -367,6 +367,7 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	done = true
 	a.wakeRemote("new job")
+	go a.ocr.Wake() // the local worker stops polling the queue when idle (lets the database sleep)
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
 
