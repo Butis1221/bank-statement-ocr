@@ -36,9 +36,11 @@ def summary(res: StatementResult) -> dict:
 
 def build_preview(res: StatementResult, tpl: dict) -> dict:
     """The output rows as they appear in the template (for the on-screen table / copying)."""
+    if tpl.get('kind') == 'statement':                # the statement's own columns, worked out from the result
+        tpl = template_io.statement_layout(res)
     rows, flags = template_io.build_rows(res, tpl)
     letters = sorted(tpl['mapping'], key=template_io.col_index)
-    headers = {c['letter']: c['header'] for c in tpl.get('columns', [])}
+    headers = tpl.get('headers') or {c['letter']: c['header'] for c in tpl.get('columns', [])}
     if not headers and tpl.get('header_rows'):
         headers = {template_io.col_letter(i): v for i, v in enumerate(tpl['header_rows'][-1]) if v}
     out_rows = []
@@ -52,7 +54,7 @@ def build_preview(res: StatementResult, tpl: dict) -> dict:
         out_rows.append({'stt': t.stt, 'status': t.status, 'cells': cells})
     return {'template': tpl.get('name'), 'format': tpl['format'], 'decimals': res.decimals,
             'columns': [{'letter': l, 'header': headers.get(l, ''), 'source': tpl['mapping'][l],
-                         'source_label': template_io.SOURCES.get(tpl['mapping'][l])} for l in letters],
+                         'source_label': template_io.SOURCES.get(tpl['mapping'][l], '')} for l in letters],
             'rows': out_rows, 'start_row': tpl.get('data_start_row', 2)}
 
 

@@ -144,14 +144,14 @@ async function loadTemplates(selectId) {
     (data.storage === 'postgres' ? 'Đang lưu trong database (không mất khi khởi động lại).' :
       'Đang lưu tạm trên máy chủ (chưa cấu hình DATABASE_URL — có thể mất khi khởi động lại).');
   const sel = $('tplSelect');
-  const keep = selectId || sel.value || LS.get('tpl', 'default');
+  const keep = selectId || sel.value || LS.get('tpl', list[0] ? list[0].id : 'default');
   sel.innerHTML = list.map((t) => `<option value="${t.id}">${esc(t.name)} (.${t.format})</option>`).join('');
-  sel.value = list.some((t) => t.id === keep) ? keep : 'default';
+  sel.value = list.some((t) => t.id === keep) ? keep : (list[0] ? list[0].id : 'default');
   sel.fsSync();
-  $('tplHint').hidden = list.length > 1;
+  $('tplHint').hidden = list.some((t) => !t.builtin);
   $('tplList').innerHTML = list.map((t) => `<tr>
     <td><b>${esc(t.name)}</b>${t.builtin ? ' <span class="muted small">(có sẵn)</span>' : ''}</td>
-    <td>.${t.format}</td><td class="small">${esc(mappingText(t.mapping))}</td>
+    <td>.${t.format}</td><td class="small">${esc(t.description || mappingText(t.mapping))}</td>
     <td class="r">${t.builtin ? '' : `<button class="ghost sm" onclick="editTemplate('${t.id}')">Sửa</button>
       <button class="ghost sm" onclick="deleteTemplate('${t.id}', '${esc(t.name).replace(/'/g, '')}')">Xoá</button>`}</td></tr>`).join('');
 }
@@ -306,7 +306,7 @@ $('upload').onsubmit = async (e) => {
       $('upmsg').textContent = f < 1 ? `Đang tải lên ${Math.round(f * 100)}%` : 'Đã tải lên, đang đưa vào hàng đợi…';
     });
     form.reset(); showFile();
-    $('tplSelect').value = LS.get('tpl', 'default'); $('tplSelect').fsSync();
+    $('tplSelect').value = LS.get('tpl', $('tplSelect').options[0] ? $('tplSelect').options[0].value : 'default'); $('tplSelect').fsSync();
     openJob(j.id);
     loadJobs();
   } catch (err) { toast(err.message, 'err'); }

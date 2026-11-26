@@ -321,7 +321,9 @@ func fakeOCR(t *testing.T, wantToken string, jobsDir *string, saved map[string]b
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true}`) })
 	mux.HandleFunc("GET /internal/meta", guard(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"sources":{"date":"Ngày","amount":"Số tiền","description":"Diễn giải","value_date":"Ngày hiệu lực"},
-			"allow_scan":false,"default_template":{"id":"default","name":"Mặc định","format":"xlsx","mapping":{"A":"date"}}}`)
+			"allow_scan":false,"default_template":{"id":"default","name":"Mặc định","format":"xlsx","mapping":{"A":"date"}},
+			"builtin_templates":[{"id":"statement","name":"Như sao kê","format":"xlsx","kind":"statement","mapping":{},"description":"cột như sao kê"},
+				{"id":"default","name":"Mặc định","format":"xlsx","mapping":{"A":"date"}}]}`)
 	}))
 	mux.HandleFunc("POST /internal/templates/prepare", guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -641,7 +643,7 @@ func TestEachAccountOnlySeesItsOwnData(t *testing.T) {
 		}
 		return
 	}
-	want(t, strings.Join(ids(a), ",") == "default,"+tid && strings.Join(ids(b), ",") == "default", "lists: a=%v b=%v", ids(a), ids(b))
+	want(t, strings.Join(ids(a), ",") == "statement,default,"+tid && strings.Join(ids(b), ",") == "statement,default", "lists: a=%v b=%v", ids(a), ids(b))
 	resp, _ = g.do(b, "GET", "/api/templates/"+tid, nil)
 	want(t, resp.StatusCode == 404, "B reads A's template: %d", resp.StatusCode)
 	resp, _ = g.do(b, "PUT", "/api/templates/"+tid, strings.NewReader(`{"name":"x"}`))
@@ -1028,4 +1030,30 @@ func TestPingIsOpenAndLight(t *testing.T) {
 	want(t, g.app.quiet(), "pings do not count as activity")
 	g.do(g.client(), "GET", "/api/templates", nil)
 	want(t, !g.app.quiet(), "a request from a person does")
+}
+
+func TestBuiltinTemplates(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.MaxActiveJobs = 0 })
+	c := g.client()
+	_, out := g.do(c, "GET", "/api/templates", nil)
+	list := decode(t, out)["templates"].([]any)
+	first := list[0].(map[string]any)
+	want(t, first["id"] == "statement" && first["builtin"] == true && first["description"] == "cột như sao kê", "first built-in: %v", first)
+	resp, out := g.do(c, "GET", "/api/templates/statement", nil)
+	want(t, resp.StatusCode == 200 && decode(t, out)["kind"] == "statement", "get statement: %d %s", resp.StatusCode, out)
+	resp, _ = g.do(c, "DELETE", "/api/templates/statement", nil)
+	want(t, resp.StatusCode == 400, "built-in cannot be deleted: %d", resp.StatusCode)
+
+	// no template chosen: the job gets the first built-in; a chosen built-in is honoured
+	for tplID, name := range map[string]string{"": "Như sao kê", "default": "Mặc định", "statement": "Như sao kê"} {
+		fields := map[string]string{}
+		if tplID != "" {
+			fields["template_id"] = tplID
+		}
+		body, ctype := upload(fields, "s.pdf", []byte("%PDF-1.7"))
+		_, out = g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+		id := decode(t, out)["id"].(string)
+		_, out = g.do(c, "GET", "/api/jobs/"+id, nil)
+		want(t, decode(t, out)["template"] == name, "template %q -> %s", tplID, out)
+	}
 }

@@ -249,6 +249,8 @@ class Pipeline:
             if chosen == 'columns':
                 adapter.export_columns = parsed['columns']
                 present = parsed['present']
+            elif parsed.get('columns'):                  # the generic grid reader knows the statement's columns too
+                adapter.export_columns = parsed['columns']
             if adapter.name == 'generic':
                 adapter.display_name = parsed.get('bank') or bank_name(_top_text(page_boxes[1])) or 'Ngân hàng khác'
             header, footer = parsed['header'], parsed['footer']

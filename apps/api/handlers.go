@@ -50,8 +50,11 @@ func (a *App) listTemplates(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	d := meta.DefaultTemplate
-	out := []map[string]any{{"id": d["id"], "name": d["name"], "format": d["format"], "mapping": d["mapping"], "builtin": true}}
+	out := []map[string]any{}
+	for _, d := range meta.BuiltinList() {
+		out = append(out, map[string]any{"id": d["id"], "name": d["name"], "format": d["format"], "mapping": d["mapping"],
+			"description": d["description"], "builtin": true})
+	}
 	list, err := a.store.ListTemplates(r.Context(), ownerOf(r))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"templates": out, "error": "Không kết nối được database template."})
@@ -132,14 +135,19 @@ func (a *App) createTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) getTemplate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "default" {
+	if builtinID(id) {
 		meta, err := a.ocr.Meta(r.Context())
 		if err != nil {
 			failErr(w, err)
 			return
 		}
+		b := meta.Builtin(id)
+		if b == nil {
+			fail(w, http.StatusNotFound, "Template không tồn tại")
+			return
+		}
 		out := map[string]any{"builtin": true}
-		for k, v := range meta.DefaultTemplate {
+		for k, v := range b {
 			out[k] = v
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -159,8 +167,8 @@ func (a *App) getTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) updateTemplate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "default" {
-		fail(w, http.StatusBadRequest, "Không sửa được template mặc định")
+	if builtinID(id) {
+		fail(w, http.StatusBadRequest, "Không sửa được template có sẵn")
 		return
 	}
 	var body struct {
@@ -220,8 +228,8 @@ func (a *App) updateTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) deleteTemplate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "default" {
-		fail(w, http.StatusBadRequest, "Không xoá được template mặc định")
+	if builtinID(id) {
+		fail(w, http.StatusBadRequest, "Không xoá được template có sẵn")
 		return
 	}
 	if err := a.store.DeleteTemplate(r.Context(), id, ownerOf(r)); err != nil {
@@ -326,13 +334,18 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 	// snapshot of the template: later edits or deletion do not change this job's output
 	var tpl map[string]any
 	var tplFile []byte
-	if templateID == "" || templateID == "default" {
+	if templateID == "" || builtinID(templateID) {
 		meta, err := a.ocr.Meta(ctx)
 		if err != nil {
 			failErr(w, err)
 			return
 		}
-		tpl = meta.DefaultTemplate
+		if templateID == "" {
+			tpl = meta.BuiltinList()[0] // no choice made: the first built-in (as on the statement)
+		} else if tpl = meta.Builtin(templateID); tpl == nil {
+			fail(w, http.StatusNotFound, "Template không tồn tại")
+			return
+		}
 	} else {
 		t, err := a.store.GetTemplate(ctx, templateID, owner, true)
 		if err != nil {

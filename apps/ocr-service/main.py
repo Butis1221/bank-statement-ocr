@@ -321,8 +321,10 @@ def wake_workers():
 @app.get('/internal/meta', dependencies=[Depends(internal_only)])
 def meta():
     d = template_io.DEFAULT_TEMPLATE
-    return {'sources': template_io.SOURCES, 'allow_scan': settings.allow_scan,
-            'default_template': {**d, 'columns': [{'letter': l, 'header': h} for l, h in zip('ABCD', d['header_rows'][0])]}}
+    default = {**d, 'columns': [{'letter': l, 'header': h} for l, h in zip('ABCD', d['header_rows'][0])]}
+    return {'sources': template_io.SOURCES, 'allow_scan': settings.allow_scan, 'default_template': default,
+            # built-in templates, the first one is what a new user gets
+            'builtin_templates': [template_io.STATEMENT_TEMPLATE, default]}
 
 
 @app.post('/internal/templates/inspect', dependencies=[Depends(internal_only)])

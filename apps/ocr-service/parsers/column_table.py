@@ -442,21 +442,29 @@ def read_statement(page_boxes, page_kind):
         present.add('txn_id')
     ocr_titles = any(v == 'scan' for v in page_kind.values())
     title = lambda k, d: keys[k]['title'] if k in keys and not ocr_titles else d
-    columns = []
-    if 'stt' in keys:
-        columns.append(('stt', title('stt', 'STT')))
-    columns.append(('booking_date', title('booking', 'Ngày giao dịch') if 'booking' in keys else title('value', 'Ngày')))
-    if 'time' in present:
-        columns.append(('booking_time', 'Giờ GD'))
-    if 'value_date' in present:
-        columns.append(('value_date', title('value', 'Ngày hiệu lực')))
-    if 'seq' in keys:
-        columns.append(('txn_id', title('seq', 'Số GD / chứng từ')))
-    columns.append(('description', title('desc', 'Diễn giải')))
-    columns += [('debit', title('debit', 'Rút / Nợ')), ('credit', title('credit', 'Gửi / Có')),
-                ('balance', title('balance', 'Số dư'))]
+    # Excel columns in the statement's own order (titles as printed on text pages), so the output reads like the
+    # statement and its Nợ / Có / Số dư columns sit side by side as they do there
     extra_title = lambda c: ('Đối tác' if column_key(c['title'], True)[0] == 'party' else c['title']) if ocr_titles else c['title']
-    columns += [(f'extra.c{j}', extra_title(c)) for j, c in enumerate(cols) if not c['key']]
+    std = {'stt': ('stt', 'STT'), 'seq': ('txn_id', 'Số GD / chứng từ'), 'desc': ('description', 'Diễn giải'),
+           'debit': ('debit', 'Rút / Nợ'), 'credit': ('credit', 'Gửi / Có'), 'balance': ('balance', 'Số dư')}
+    columns = []
+    for j, c in enumerate(cols):
+        k = c['key']
+        if k == 'booking' or (k == 'value' and 'booking' not in keys):
+            columns.append(('booking_date', title(k, 'Ngày giao dịch')))
+            if 'time' in present:
+                columns.append(('booking_time', 'Giờ GD'))
+        elif k == 'value':
+            columns.append(('value_date', title('value', 'Ngày hiệu lực')))
+        elif k == 'amount':                         # one signed column: two in the output (the checks need them)
+            columns += [('debit', 'Rút / Nợ'), ('credit', 'Gửi / Có')]
+        elif k in std:
+            columns.append((std[k][0], title(k, std[k][1])))
+        elif not k:
+            columns.append((f'extra.c{j}', extra_title(c)))
+    have = {f for f, _ in columns}
+    columns += [d for d in (('description', 'Diễn giải'), ('debit', 'Rút / Nợ'), ('credit', 'Gửi / Có'), ('balance', 'Số dư'))
+                if d[0] not in have]
     return {'header': header, 'footer': footer, 'records': records, 'columns': columns, 'present': present,
             'bank': bank_name(above_text), 'cols': cols}
 

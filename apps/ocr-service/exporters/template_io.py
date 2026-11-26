@@ -184,6 +184,8 @@ def source_value(t, src):
         return 'Chi' if t.debit else ('Thu' if t.credit else None)
     if src in ('booking_date', 'value_date', 'description', 'debit', 'credit', 'balance', 'txn_id', 'stt'):
         return getattr(t, src)
+    if src.startswith('extra.'):
+        return t.extra.get(src[6:]) or None
     return None
 
 
@@ -251,6 +253,8 @@ REVIEW_HEADER = ['Dòng output', 'STT sao kê', 'Trang', 'Ô', 'Cột output', '
 def write_output(res, template, path, crops_dir=None, template_bytes=None):
     """Write the filled template (same format as the example) + a 'Cần kiểm tra' sheet."""
     path = Path(path)
+    if template.get('kind') == 'statement':
+        return _write_statement(res, template, path, crops_dir)
     if template['format'] == 'xls':
         return _write_xls(res, template, path, crops_dir)
     return _write_xlsx(res, template, path, crops_dir, template_bytes)
@@ -300,7 +304,7 @@ def _write_xlsx(res, template, path, crops_dir, template_bytes):
                 c.number_format = money_format(res)
             if j in fl:
                 c.fill = review_fill
-                c.comment = Comment('Cần kiểm tra — xem sheet "Cần kiểm tra"', 'pdf-to-excel')
+                c.comment = Comment('Cần kiểm tra — xem sheet "Cần kiểm tra"', 'VERA')
 
     rs = wb.create_sheet('Cần kiểm tra')
     _fill_review_xlsx(rs, res, template, crops_dir, XLImage, Font, Alignment, review_fill)
@@ -432,6 +436,141 @@ def _write_xls(res, template, path, crops_dir):
     wb.save(str(path))
     for f in Path(path).parent.glob('_crop_*.bmp'):
         f.unlink(missing_ok=True)
+    return path
+
+
+STATEMENT_TEMPLATE = {
+    'id': 'statement', 'name': 'Như sao kê · Nợ, Có, Số dư + công thức đối chiếu', 'format': 'xlsx', 'kind': 'statement',
+    'sheet': 'Sao kê', 'data_start_row': 3, 'mapping': {}, 'constants': {},
+    'description': 'Các cột đúng thứ tự trên sao kê (Phát sinh nợ, Phát sinh có, Số dư cạnh nhau), dòng Số dư đầu kỳ, '
+                   'và 2 cột công thức Excel để tự đối chiếu số dư từng dòng.',
+}
+STATEMENT_FIELDS = {'booking_time': 'time'}           # result field -> output source id
+
+
+def statement_layout(res):
+    """The statement's own columns, in its order: a template-like dict (letter -> source, letter -> title)."""
+    cols = [tuple(c) for c in (res.columns or [])] or [
+        ('stt', 'STT'), ('booking_date', 'Ngày GD'), ('booking_time', 'Giờ GD'), ('value_date', 'Ngày HL'),
+        ('txn_id', 'Số GD'), ('description', 'Diễn giải'), ('debit', 'Phát sinh nợ'), ('credit', 'Phát sinh có'),
+        ('balance', 'Số dư')]
+    mapping, headers = {}, {}
+    for j, (field, title) in enumerate(cols):
+        mapping[col_letter(j)] = STATEMENT_FIELDS.get(field, field)
+        headers[col_letter(j)] = title
+    return {**STATEMENT_TEMPLATE, 'mapping': mapping, 'headers': headers, 'n_cols': len(cols)}
+
+
+def _write_statement(res, template, path, crops_dir):
+    """The statement as printed (its columns, its order, Số dư đầu kỳ first) plus two formula columns that
+    re-check every row in Excel itself: balance of the row above + Có − Nợ, and whether that equals Số dư."""
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    lay = statement_layout(res)
+    mapping, headers, n = lay['mapping'], lay['headers'], lay['n_cols']
+    src_col = {src: col_letter(j) for j, src in enumerate(mapping[col_letter(j)] for j in range(n))}
+    D, C, B = src_col.get('debit'), src_col.get('credit'), src_col.get('balance')
+    money = money_format(res)
+    dec = getattr(res, 'decimals', 0)
+    thin = Side(style='thin', color='BFBFBF')
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    head_fill, open_fill = PatternFill('solid', start_color='E7EAE0'), PatternFill('solid', start_color='F4F6EE')
+    review_fill = PatternFill('solid', start_color='F8CBAD')
+    bold = Font(bold=True)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = lay['sheet']
+    calc_col, ok_col = col_letter(n), col_letter(n + 1)
+    titles = [headers[col_letter(j)] for j in range(n)]
+    if D and C and B:
+        titles += ['Số dư tính lại\n(dòng trên + Có − Nợ)', 'Khớp số dư?']
+    for j, h in enumerate(titles, 1):
+        c = ws.cell(row=1, column=j, value=h)
+        c.font, c.fill, c.border = bold, head_fill, box
+        c.alignment = Alignment(wrap_text=True, vertical='center', horizontal='center')
+    ws.row_dimensions[1].height = 42
+    width = {'description': 60, 'stt': 6, 'time': 10, 'booking_date': 12, 'value_date': 12, 'debit': 17, 'credit': 17,
+             'balance': 18, 'txn_id': 16}
+    for j in range(n):
+        ws.column_dimensions[col_letter(j)].width = width.get(mapping[col_letter(j)], 12)
+    ws.column_dimensions[calc_col].width, ws.column_dimensions[ok_col].width = 20, 11
+
+    # row 2: the opening balance, as on the statement
+    rec = res.reconciliation
+    ws.cell(row=2, column=1, value='Số dư đầu kỳ').font = bold
+    for j in range(1, len(titles) + 1):
+        ws.cell(row=2, column=j).fill, ws.cell(row=2, column=j).border = open_fill, box
+    if B:
+        c = ws[f'{B}2']
+        c.value, c.number_format, c.font = money_out(rec.opening_balance, dec), money, bold
+
+    start = 3
+    rows, flags = build_rows(res, lay)
+    for i, (row, fl) in enumerate(zip(rows, flags)):
+        r = start + i
+        for j in range(n):
+            v, src = row[j], mapping[col_letter(j)]
+            c = ws.cell(row=r, column=j + 1, value=v)
+            c.border = box
+            if src in DATE_SOURCES:
+                c.number_format = 'dd/mm/yyyy'
+            elif src in MONEY_SOURCES:
+                c.number_format = money
+            elif src == 'description':
+                c.alignment = Alignment(wrap_text=True, vertical='top')
+            if j in fl:
+                c.fill = review_fill
+                c.comment = Comment('Cần kiểm tra — xem sheet "Cần kiểm tra"', 'VERA')
+        if D and C and B:
+            calc = ws[f'{calc_col}{r}']
+            calc.value = f'={B}{r - 1}+{C}{r}-{D}{r}'
+            calc.number_format, calc.border = money, box
+            ok = ws[f'{ok_col}{r}']
+            ok.value = f'=IF(ROUND({calc_col}{r}-{B}{r},2)=0,"✓","✗")'
+            ok.alignment, ok.border = Alignment(horizontal='center'), box
+    last = start + len(rows) - 1
+
+    if D and C and B and rows:
+        bad = PatternFill('solid', start_color='F4B6A8')
+        ws.conditional_formatting.add(f'{ok_col}{start}:{ok_col}{last}',
+                                      CellIsRule(operator='equal', formula=['"✗"'], fill=bad, font=Font(bold=True, color='9C1C0C')))
+        # totals and closing balance, each also a formula
+        r = last + 2
+        label = col_letter(0)
+        ws[f'{label}{r}'], ws[f'{label}{r}'].font = 'Cộng phát sinh', bold
+        for L in (D, C):
+            ws[f'{L}{r}'] = f'=SUM({L}{start}:{L}{last})'
+            ws[f'{L}{r}'].number_format, ws[f'{L}{r}'].font = money, bold
+        ws[f'{label}{r + 1}'], ws[f'{label}{r + 1}'].font = 'Số dư cuối kỳ (tính = đầu kỳ + Σ Có − Σ Nợ)', bold
+        ws[f'{B}{r + 1}'] = f'={B}2+{C}{r}-{D}{r}'
+        ws[f'{B}{r + 1}'].number_format, ws[f'{B}{r + 1}'].font = money, bold
+        ws[f'{label}{r + 2}'] = 'Số dư cuối kỳ (dòng cuối của bảng)'
+        ws[f'{B}{r + 2}'] = f'={B}{last}'
+        ws[f'{B}{r + 2}'].number_format = money
+        ws[f'{ok_col}{r + 2}'] = f'=IF(ROUND({B}{r + 1}-{B}{r + 2},2)=0,"✓","✗")'
+        ws[f'{ok_col}{r + 2}'].alignment = Alignment(horizontal='center')
+        if rec.closing_printed is not None:
+            ws[f'{label}{r + 3}'] = 'Số dư cuối kỳ (sao kê in)'
+            ws[f'{B}{r + 3}'] = money_out(rec.closing_printed, dec)
+            ws[f'{B}{r + 3}'].number_format = money
+            ws[f'{ok_col}{r + 3}'] = f'=IF(ROUND({B}{r + 1}-{B}{r + 3},2)=0,"✓","✗")'
+            ws[f'{ok_col}{r + 3}'].alignment = Alignment(horizontal='center')
+        ws[f'{label}{r + 5}'] = (f'Công thức dòng {start}: {calc_col}{start} = {B}{start - 1} + {C}{start} − {D}{start} '
+                                 f'(số dư dòng trên + phát sinh có − phát sinh nợ); {ok_col}{start} = '
+                                 f'IF(ROUND({calc_col}{start} − {B}{start}, 2) = 0, "✓", "✗"). Kéo xuống cho các dòng sau.')
+        ws[f'{label}{r + 5}'].font = Font(italic=True, color='666666')
+    ws.freeze_panes = 'A3'
+    ws.auto_filter.ref = f'A1:{ok_col if D and C and B else col_letter(n - 1)}{max(last, 2)}'
+
+    rs = wb.create_sheet('Cần kiểm tra')
+    _fill_review_xlsx(rs, res, lay, crops_dir, XLImage, Font, Alignment, review_fill)
+    wb.calculation.fullCalcOnLoad = True              # the file carries formulas only: compute them when opened
+    wb.save(str(path))
     return path
 
 

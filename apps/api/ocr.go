@@ -16,9 +16,10 @@ import (
 
 // Meta is static information owned by the Python side (one source of truth for both services).
 type Meta struct {
-	Sources         map[string]string `json:"sources"`          // source id -> label
-	DefaultTemplate map[string]any    `json:"default_template"` // the built-in template
-	AllowScan       *bool             `json:"allow_scan"`       // false: this deployment refuses scanned PDFs
+	Sources         map[string]string `json:"sources"`           // source id -> label
+	DefaultTemplate map[string]any    `json:"default_template"`  // the original built-in template (id "default")
+	Builtins        []map[string]any  `json:"builtin_templates"` // every built-in template; the first is the default choice
+	AllowScan       *bool             `json:"allow_scan"`        // false: this deployment refuses scanned PDFs
 }
 
 type OCR struct {
@@ -132,3 +133,27 @@ func (o *OCR) Wake() {
 func (o *OCR) postJSON(ctx context.Context, path string, body []byte) ([]byte, error) {
 	return o.call(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
 }
+
+// Builtin returns the built-in template with this id (nil if it is not one).
+func (m *Meta) Builtin(id string) map[string]any {
+	for _, t := range m.Builtins {
+		if t["id"] == id {
+			return t
+		}
+	}
+	if id == "default" && m.DefaultTemplate != nil {
+		return m.DefaultTemplate
+	}
+	return nil
+}
+
+// BuiltinList is the built-in templates, the default choice first (older OCR services only know "default").
+func (m *Meta) BuiltinList() []map[string]any {
+	if len(m.Builtins) > 0 {
+		return m.Builtins
+	}
+	return []map[string]any{m.DefaultTemplate}
+}
+
+// builtinID: ids that name a built-in template (never stored, never edited or deleted).
+func builtinID(id string) bool { return id == "default" || id == "statement" }

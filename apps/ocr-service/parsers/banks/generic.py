@@ -361,6 +361,7 @@ class GenericRuledAdapter(BankAdapter):
             h = classify_header(texts)
             if h:
                 cols = h
+                head_texts = [' '.join((t or '').split()) for t in texts]
                 id_cols = [j for j, t in enumerate(texts) if column_match(t or '', True)[0] == 'seq']
                 continue
             if cols is None:
@@ -417,4 +418,13 @@ class GenericRuledAdapter(BankAdapter):
         if not records:
             raise ValueError('Chưa đọc được bố cục sao kê này (không tìm thấy bảng giao dịch có tiêu đề Ngày / Nợ / Có / '
                              'Diễn giải). Gửi file mẫu để bổ sung adapter cho ngân hàng này.')
-        return {'header': header, 'records': records, 'footer': footer}
+        # Excel columns in the statement's order, with its own titles
+        field = {'stt': 'stt', 'booking': 'booking_date', 'value': 'value_date', 'seq': 'txn_id', 'desc': 'description',
+                 'debit': 'debit', 'credit': 'credit', 'balance': 'balance'}
+        columns = []
+        for k, j in sorted(cols.items(), key=lambda kj: kj[1]):
+            if k in field:
+                columns.append((field[k], head_texts[j] or k))
+                if k == 'booking' and any(r['time'] for r in records):
+                    columns.append(('booking_time', 'Giờ GD'))
+        return {'header': header, 'records': records, 'footer': footer, 'columns': columns}
