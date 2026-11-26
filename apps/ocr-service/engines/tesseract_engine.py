@@ -39,22 +39,48 @@ class TesseractEngine:
             os.unlink(name)
         return out.strip()
 
-    def rotation(self, gray, min_confidence=2.0):
-        """Degrees to turn a page clockwise so that its text is upright (0, 90, 180, 270): a page scanned
-        sideways or upside down. 0 when unsure or when Tesseract's orientation data is not installed."""
+    def _osd(self, gray):
+        """(degrees to turn clockwise, confidence) from Tesseract's orientation detection; (0, 0.0) if unknown."""
         small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)   # ~150 DPI is enough
         fd, name = tempfile.mkstemp(suffix='.png')
         os.close(fd)
         try:
             cv2.imwrite(name, small)
-            out = subprocess.run([self.cmd, name, '-', '--psm', '0'], capture_output=True, text=True, timeout=60).stdout
+            out = subprocess.run([self.cmd, name, '-', '--psm', '0', '--dpi', '150'], capture_output=True, text=True,
+                                 timeout=60).stdout
         except Exception:
-            return 0
+            return 0, 0.0
         finally:
             os.unlink(name)
         info = {k.strip(): v.strip() for k, _, v in (line.partition(':') for line in out.splitlines())}
         try:
-            turn, conf = int(info['Rotate']), float(info['Orientation confidence'])
+            return int(info['Rotate']), float(info['Orientation confidence'])
         except (KeyError, ValueError):
-            return 0
-        return turn if turn in (90, 180, 270) and conf >= min_confidence else 0
+            return 0, 0.0
+
+    def rotation(self, gray):
+        """Degrees to turn a page clockwise so that its text is upright (0, 90, 180, 270): a page scanned
+        sideways or upside down. Two questions with two different tools:
+          - sideways? Text lines make the ink per pixel row jump up and down; on a sideways page it is the ink
+            per pixel column that does. Plain geometry, no OCR, hard to fool;
+          - which way up? Tesseract's orientation detection, asked about a page that is no longer sideways
+            (it is far surer about upright / upside down than about left / right)."""
+        if sideways(gray):
+            turned = cv2.rotate(gray, cv2.ROTATE_90_CLOCKWISE)
+            turn, conf = self._osd(turned)
+            return 270 if turn == 180 and conf >= 1.0 else 90
+        turn, conf = self._osd(gray)
+        return 180 if turn == 180 and conf >= 2.0 else 0
+
+
+def sideways(gray):
+    """True when the text lines of a page run top to bottom instead of left to right: then the ink per pixel
+    column jumps up and down (line, gap, line...) more than the ink per pixel row does. Measured on synthetic
+    scans of seven layouts: the ratio is 0.3-0.6 upright and 1.6-3.4 sideways."""
+    k = 600.0 / max(gray.shape[:2])
+    small = cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    _, ink = cv2.threshold(small, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    ink = ink.astype('float32')
+    rows, cols = ink.mean(axis=1), ink.mean(axis=0)
+    jump = lambda v: float(abs(v[1:] - v[:-1]).mean())
+    return jump(cols) > 1.0 * jump(rows) + 1e-6

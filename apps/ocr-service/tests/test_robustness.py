@@ -93,14 +93,23 @@ def test_foreign_currency_scan(tmp_path):
     _same(res, tx)
 
 
-@pytest.mark.parametrize('turn', [90, 180, 270])
-def test_scan_fed_in_turned(turn, tmp_path):
+@pytest.mark.parametrize('layout,turn', [('vcb', 90), ('vcb', 180), ('acb', 90), ('acb', 270), ('tcb', 270), ('usd', 180)])
+def test_scan_fed_in_turned(layout, turn, tmp_path):
     pytest.importorskip('rapidocr_onnxruntime')
     from engines import get_tesseract
     if not get_tesseract(Settings()).available():
         pytest.skip('needs Tesseract (orientation detection)')
-    tx, _ = write('vcb', tmp_path / 's.pdf', n=18)
+    tx, _ = write(layout, tmp_path / 's.pdf', n=18)
     pl = Pipeline(Settings(allow_scan=True))
     res = pl.run(make_scanned(tmp_path / 's.pdf', tmp_path / 'scan.pdf', turn=turn), tmp_path / 'w')
     assert pl.diag['turned_pages'] == [1]
+    _same(res, tx)
+
+
+def test_upright_scan_is_not_turned(tmp_path):
+    pytest.importorskip('rapidocr_onnxruntime')
+    tx, _ = write('acb', tmp_path / 's.pdf', n=18)
+    pl = Pipeline(Settings(allow_scan=True))
+    res = pl.run(make_scanned(tmp_path / 's.pdf', tmp_path / 'scan.pdf'), tmp_path / 'w')
+    assert pl.diag['turned_pages'] == []
     _same(res, tx)
