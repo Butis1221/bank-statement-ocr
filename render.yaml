@@ -9,7 +9,7 @@
 # page for OCR, so on the free instance they fail with that message (see DEPLOY_LOCAL.md, section 10).
 services:
   - type: web
-    name: saoke-excel
+    name: vera-app
     runtime: docker
     plan: free
     region: singapore

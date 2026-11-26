@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Performance of a deployed instance, measured from where this runs (e.g. a laptop in Vietnam).
 
-    python scripts/cloud_bench.py https://saoke-excel.onrender.com --password "$ADMIN_PASSWORD" [--scan]
+    python scripts/cloud_bench.py https://vera-app.onrender.com --password "$ADMIN_PASSWORD" [--scan]
 
 1. latency: /health and the landing page, sequential requests;
 2. one statement at a time, upload -> result: text PDFs of 1, 10 and 30 pages (made-up data), and with
