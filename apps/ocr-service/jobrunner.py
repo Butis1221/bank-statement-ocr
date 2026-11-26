@@ -36,8 +36,9 @@ def process_job(d: Path, password=None, bank=None, progress=None) -> dict:
             _try(lambda: diagnostics.write(d, pl.diag))
         raise
     q = pl.diag.get('quality') or {}
-    if q.get('rows') and q.get('amount_review_rows', 0) > max(2, 0.1 * q['rows']):
-        _try(lambda: diagnostics.write(d, pl.diag))  # many amounts not proven: something in the layout was misread
+    if q.get('rows') and (q.get('amount_review_rows', 0) > max(2, 0.1 * q['rows'])
+                          or q.get('field_review_rows', 0) > max(2, 0.3 * q['rows'])):
+        _try(lambda: diagnostics.write(d, pl.diag))  # many cells not read: something in the layout was misread
     with jobfiles.job_lock(d):
         jobfiles.save_result(d, res)
     (d / 'input.pdf').unlink(missing_ok=True)        # keep page images for review, not the original PDF

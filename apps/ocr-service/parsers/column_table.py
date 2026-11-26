@@ -580,9 +580,7 @@ def _group(seq, fixed, h, pno):
         return []
     owner = dict(forced)
     gap = lambda a, b: seq[b]['ln']['y0'] - seq[a]['ln']['y1']
-    splits = 0
-    spans = list(zip(final, final[1:]))
-    for a, b in spans:
+    for a, b in zip(final, final[1:]):
         mid = list(range(a + 1, b))
         lo = max([i for i in mid if owner.get(i) == a], default=a)       # up to here: row a for sure
         hi = min([i for i in mid if owner.get(i) == b], default=b)       # from here: row b for sure
@@ -600,14 +598,13 @@ def _group(seq, fixed, h, pno):
         widest = max(range(len(gaps)), key=lambda k: gaps[k])
         if widest != cut and gaps[widest] > 1.3 * max(gaps[cut], 0) + 0.15 * h:
             cut = widest
-            splits += 1
         for k, i in enumerate(free):
             owner[i] = a if k < cut else b
-    centred = splits >= max(1, 0.2 * len(spans)) or any(k > i for i, k in forced.items())
-    for i in range(final[0] - 1, -1, -1):             # above the first row: only when rows do start above their anchor
+    for i in range(final[0] - 1, -1, -1):             # right above the first row (a centred description starts there)
         if i in owner:
             continue
-        if centred and gap(i, i + 1) < 0.9 * h and owner.get(i + 1, final[0] if i + 1 == final[0] else None) == final[0]:
+        nxt = owner.get(i + 1, final[0] if i + 1 == final[0] else None)
+        if gap(i, i + 1) < 0.9 * h and nxt == final[0] and not seq[i]['money'] and not seq[i]['dates']:
             owner[i] = final[0]
         else:
             break

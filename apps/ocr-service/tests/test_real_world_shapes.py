@@ -3,6 +3,7 @@ cover and totals pages with few numbers, a two-line date cell next to cells cent
 description lines with wide letter spacing, two code columns. Every reader must get it right."""
 import gzip
 import json
+import re
 
 import pytest
 
@@ -48,6 +49,17 @@ def test_scanned(tmp_path):
     res = Pipeline(Settings(allow_scan=True)).run(scan, tmp_path / 'work')
     assert res.source_type == 'scan'
     _check(res, tx, opening, text=False)
+
+
+def test_slanted_dates_stay_watermark_goes(tmp_path):
+    import pdfplumber
+    bidv_like(tmp_path / 's.pdf', n=6)
+    with pdfplumber.open(tmp_path / 's.pdf') as pdf:
+        chars = pdf.pages[1].chars
+    assert any(not c['upright'] and c['text'] == '/' for c in chars), 'the fixture draws dates that pdfminer calls not upright'
+    words = [w['text'] for w in pdf_parser.analyze(tmp_path / 's.pdf')[1]['words']]
+    assert any(re.fullmatch(r'\d{2}/\d{2}/\d{4}', w) for w in words), 'slanted dates are kept'
+    assert not any('SAO KÊ ĐIỆN' in w or 'ĐIỆN TỬ' in w for w in words), 'the diagonal watermark is dropped'
 
 
 def test_letter_spaced_words_are_put_back():

@@ -8,6 +8,7 @@ import re
 import statistics
 
 import pdfplumber
+from pdfplumber.utils import extract_words
 
 from engines.base import make_box
 
@@ -60,6 +61,49 @@ def join_spaced(words):
     return out
 
 
+def rotated(obj):
+    """True for a watermark: a big character turned well off the line (diagonal "BẢN SAO" stamps). Ordinary text
+    stays even when it is slanted, sheared or drawn with a flipped matrix (pdfminer then calls it "not upright";
+    one bank prints its dates that way, and dropping them lost every booking date)."""
+    m = obj.get('matrix')
+    if obj.get('object_type') != 'char' or not m:
+        return False
+    a, b = m[0], m[1]
+    turned = abs(b) > 0.36 * max(abs(a), 1e-6)          # more than ~20 degrees
+    return turned and obj.get('size', 0) >= 20
+
+
+def straighten(chars):
+    """Text drawn at a small angle or sheared (some banks print dates that way) has a baseline that climbs
+    along the line, so every character sits a little higher than the one before and word grouping cuts
+    "01/07/2026" into pieces. Put each such run of characters back on the baseline of its first character."""
+    out, tilted = [], []
+    for c in chars:
+        m = c.get('matrix')
+        if m and abs(m[1]) > 1e-3 and abs(m[0]) > 1e-6 and not rotated(c):
+            tilted.append(c)
+        else:
+            out.append(c)
+    # characters of one line share the baseline f - slope * e (e, f: the glyph origin)
+    runs = {}
+    for c in tilted:
+        a, b, _, _, e, f = c['matrix']
+        runs.setdefault(round(b / a, 3), []).append((f - b / a * e, c))
+    for items in runs.values():
+        items.sort(key=lambda kc: kc[0])
+        line = []
+        for k, c in items + [(float('inf'), None)]:
+            if line and (c is None or k - line[-1][0] > 0.5 * max(line[-1][1].get('size', 8), 1)):
+                first = min((x for _, x in line), key=lambda x: x['x0'])
+                for _, x in line:
+                    out.append({**x, 'top': first['top'], 'bottom': first['bottom'], 'y0': first['y0'], 'y1': first['y1'],
+                                'doctop': x['doctop'] - x['top'] + first['top'], 'upright': True})
+                line = []
+            if c is not None:
+                line.append((k, c))
+    return out
+
+
 def analyze(path, password=None):
     """Return a list of {'index', 'kind': 'text'|'scan', 'words'} per page."""
     pages = []
@@ -67,9 +111,9 @@ def analyze(path, password=None):
         for i, page in enumerate(pdf.pages):
             # keep_blank_chars: a phrase ("Long ga phe thai ...") stays one box, like an OCR text line;
             # different columns are still separated by their larger gaps
-            words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
-            # watermarks and other rotated text are not part of the table
-            words = [w for w in words if w.get('upright', True)]
+            # watermarks are not part of the table; slightly tilted text is put back on its line
+            chars = straighten([c for c in page.chars if not rotated(c)])
+            words = extract_words(chars, keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
             # keep only what is used: pdfplumber's word dicts and cached layout are large, and a long
             # statement would otherwise hold every page in memory (matters on small servers)
             words = [{'text': w['text'], 'x0': w['x0'], 'x1': w['x1'], 'top': w['top'], 'bottom': w['bottom']} for w in words]

@@ -354,7 +354,8 @@ if __name__ == '__main__':
 
 
 # ---------------------------------------------------------------------- a real-world shape that broke the reader
-def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PHÁT TRIỂN VIỆT NAM (BIDV)', grid=True):
+def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PHÁT TRIỂN VIỆT NAM (BIDV)', grid=True, italic_dates=True,
+              watermark=True):
     """Landscape statement with the traits of a monthly e-statement that was read badly:
       - page 1 is a cover with little on it, the last page holds only the totals (few numbers on both);
       - full grid; the "Ngày giao dịch" cell has two lines (date over time) while the other cells are centred
@@ -380,6 +381,27 @@ def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PH�
     def hline(x0, x1, y):
         c.setLineWidth(0.4)
         c.line(x0, H - y, x1, H - y)
+
+    def slanted(x, y, s, size=7):
+        """Centred text drawn slanted (italic): matrix with c != 0, b == 0."""
+        if not italic_dates:
+            return text(x, y, s, size, 'center')
+        c.saveState()
+        c.transform(1, 0.15, 0.15, 1, x, H - y)       # sheared both ways: pdfminer reports these chars as not upright
+        c.setFont(name, size)
+        c.drawCentredString(0, 0, txt(s))
+        c.restoreState()
+
+    def mark():
+        if not watermark:
+            return
+        c.saveState()
+        c.setFillGray(0.85)
+        c.translate(W / 2, H / 2)
+        c.rotate(35)
+        c.setFont(name, 60)
+        c.drawCentredString(0, 0, 'BẢN SAO KÊ ĐIỆN TỬ')
+        c.restoreState()
 
     def vline(x, y0, y1):
         c.setLineWidth(0.4)
@@ -414,6 +436,7 @@ def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PH�
         return '' if v is None else f'{v:,}.00'
 
     def header(y):
+        mark()
         hline(x0, x1, y)
         for title, a, b in cols:
             for k, ln in enumerate(title.split('\n')):
@@ -448,8 +471,8 @@ def bidv_like(path, n=34, seed=5, bank_line='NGÂN HÀNG TMCP ĐẦU TƯ VÀ PH�
             y = header(40)
         mid = y + h_row / 2 + 2.5                     # baseline of a single centred line
         text((20 + 45) / 2, mid, str(t['stt']), align='center')
-        text(75, mid - lh / 2, f"{t['booking_date']:%d/%m/%Y}", align='center')
-        text(75, mid + lh / 2, t['time'], align='center')
+        slanted(75, mid - lh / 2, f"{t['booking_date']:%d/%m/%Y}")
+        slanted(75, mid + lh / 2, t['time'])
         text(132.5, mid, f"{t['value_date']:%d/%m/%Y}", align='center')
         text(180, mid, t['code'], align='center')
         text(275 - 3, mid, money2(t['debit']), align='right')

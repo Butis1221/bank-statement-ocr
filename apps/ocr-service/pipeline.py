@@ -60,6 +60,11 @@ def _links(records):
     return ok
 
 
+def _dated(records):
+    """How many rows have a readable date."""
+    return sum(1 for r in records if r.get("booking_date"))
+
+
 def _top_text(boxes, frac=0.3):
     """Text of the top of a page (where the bank prints its name), in reading order."""
     if not boxes:
@@ -193,14 +198,16 @@ class Pipeline:
                         cands.append(('grid', grid, dpi / 72.0))
                 except Exception as e:              # no grid, another form of this bank, ...
                     log.info('grid reader gave nothing: %s', str(e)[:200])
-            if not cands or 'scan' in page_kind.values() or _links(cands[0][1]['records']) < len(cands[0][1]['records']) - 1:
+            if not cands or 'scan' in page_kind.values() or _links(cands[0][1]['records']) < len(cands[0][1]['records']) - 1 \
+                    or _dated(cands[0][1]['records']) < 0.9 * len(cands[0][1]['records']):
                 try:
                     cands.append(('columns', read_statement(page_boxes, page_kind), 1.0))
                 except NoTable:
                     if not cands:
                         raise
-            self.diag['scores'] = {c[0]: [_links(c[1]['records']), len(c[1]['records'])] for c in cands}
-            chosen, parsed, scale = max(cands, key=lambda c: (_links(c[1]['records']), c[0] == 'grid'))
+            self.diag['scores'] = {c[0]: [_links(c[1]['records']), _dated(c[1]['records']), len(c[1]['records'])] for c in cands}
+            # balances first, then dates: the reader that proves more rows and reads more dates
+            chosen, parsed, scale = max(cands, key=lambda c: (_links(c[1]['records']), _dated(c[1]['records']), c[0] == 'grid'))
             self.diag.update(reader=chosen, cols=next((c[1].get('cols') for c in cands if c[0] == 'columns'), None))
             if chosen == 'columns':
                 adapter.export_columns = parsed['columns']
@@ -391,7 +398,8 @@ class Pipeline:
             columns=list(adapter.export_columns),
         )
         bad = sum(1 for t in txs if t.status == 'REVIEW' and set(t.review_cells) & {'debit', 'credit', 'balance'})
-        self.diag['quality'] = {'rows': len(txs), 'amount_review_rows': bad}
+        fields = sum(1 for t in txs if set(t.review_cells) & {'booking_date', 'value_date', 'time', 'txn_id'})
+        self.diag['quality'] = {'rows': len(txs), 'amount_review_rows': bad, 'field_review_rows': fields}
         self.progress('done', 1.0, 'Hoàn tất')
         return res
 

@@ -10,6 +10,7 @@ import re
 from datetime import datetime
 
 from .base import BankAdapter
+from .generic import parse_date
 
 AMOUNT = re.compile(r'^-?\d{1,3}(,\d{3})*(\.\d{1,2})?$')
 
@@ -99,17 +100,19 @@ class BidvAdapter(BankAdapter):
                 continue
             if not first.strip().isdigit():
                 continue
+            # the date cell may hold date and time on one or two lines, letter-spaced, or in another date format
             dt = cell('booking')
-            d = re.search(r'(\d{2}/\d{2}/\d{4})', dt)
-            tm = re.search(r'(\d{2}:\d{2}:\d{2})', dt)
-            vd = re.search(r'(\d{2}/\d{2}/\d{4})', cell('value'))
+            dts = re.sub(r'\s+', '', dt)
+            booking = parse_date(dt) or parse_date(dts)
+            tm = re.search(r'(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)', re.sub(r'(\d{4})(\d{1,2}:)', r'\1 \2', dts))
+            value = parse_date(cell('value')) or parse_date(re.sub(r'\s+', '', cell('value')))
             deb, deb_ok = parse_amount(cell('debit'))
             cre, cre_ok = parse_amount(cell('credit'))
             bal, bal_ok = parse_amount(cell('balance'))
             records.append({
                 'page': page, 'stt_printed': int(first),
-                'booking_date': d.group(1) if d else None, 'time': tm.group(1) if tm else None,
-                'value_date': vd.group(1) if vd else None,
+                'booking_date': booking, 'time': tm.group(1).zfill(8) if tm and tm.group(1).count(':') == 2 else (tm.group(1) if tm else None),
+                'value_date': value,
                 'debit': deb or None, 'credit': cre or None, 'balance': bal,
                 'amount_ok': {'debit': deb_ok, 'credit': cre_ok, 'balance': bal_ok},
                 'raw': {'debit': cell('debit'), 'credit': cell('credit'), 'balance': cell('balance')},

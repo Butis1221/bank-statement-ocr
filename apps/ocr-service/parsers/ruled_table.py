@@ -10,11 +10,24 @@ not keep the space at a line break, so we simulate how the renderer wrapped:
 """
 import pdfplumber
 
+from parsers.pdf_parser import rotated, straighten
+
+_straight = {}
+
+
+def straight_chars(page):
+    """page.chars without watermarks, tilted runs put back on their line (computed once per page)."""
+    key = id(page)
+    if key not in _straight:
+        _straight.clear()
+        _straight[key] = straighten([c for c in page.chars if not rotated(c)])
+    return _straight[key]
+
 
 def cell_text(page, bbox):
     x0, top, x1, bottom = bbox
-    chars = [c for c in page.chars                      # upright only: a watermark is not cell text
-             if c.get('upright', True) and x0 <= (c['x0'] + c['x1']) / 2 <= x1 and top <= (c['top'] + c['bottom']) / 2 <= bottom]
+    chars = [c for c in straight_chars(page)              # no watermark; tilted text back on its line
+             if x0 <= (c['x0'] + c['x1']) / 2 <= x1 and top <= (c['top'] + c['bottom']) / 2 <= bottom]
     if not chars:
         return ''
     lines = []
