@@ -9,7 +9,7 @@
 # page for OCR, so on the free instance they fail with that message (see DEPLOY_LOCAL.md, section 10).
 services:
   - type: web
-    name: vera-app
+    name: vera-saoke
     runtime: docker
     plan: free
     region: singapore
