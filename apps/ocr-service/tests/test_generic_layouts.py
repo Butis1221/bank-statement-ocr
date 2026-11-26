@@ -58,6 +58,7 @@ def test_dates():
     assert parse_date('02 Jul 2026') == '02/07/2026'
     assert parse_date('2-JUL-26') == '02/07/2026'
     assert parse_date('Phí 05') is None
+    assert parse_date('08/01/202609:42:28') == '08/01/2026'          # a two-line date cell read as one line (BIDV)
 
 
 # ---------------------------------------------------------------------- whole statements

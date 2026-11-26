@@ -304,8 +304,9 @@ MONTH_DATE = re.compile(r'(?<!\d)(\d{1,2})[ \-/.]?(JAN|FEB|MAR|APR|MAY|JUN|JUL|A
 
 
 def parse_date(s):
-    """First date in the text ("31/07/2026", "31-07-26", "2026-07-31", "31 Jul 2026"), as dd/mm/yyyy."""
-    s = s or ''
+    """First date in the text ("31/07/2026", "31-07-26", "2026-07-31", "31 Jul 2026"), as dd/mm/yyyy.
+    A time glued to the date ("08/01/202609:42:28": a two-line cell read as one) is split off first."""
+    s = re.sub(r'(\d{4})(\d{1,2}:\d{2})', r'\1 \2', s or '')
     for rx, fmt in DATE_FORMATS:
         m = re.search(rx, s)
         if m:
