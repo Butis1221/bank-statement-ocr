@@ -98,3 +98,34 @@ def test_no_opening_balance_does_not_crash():
     assert txs[1].status == 'OK' and txs[1].balance == 800_000
     assert txs[2].status == 'REVIEW'
     resolve([Transaction(stt=1, page=1, ocr_raw={'debit': None, 'credit': None, 'balance': None})], None)
+
+
+def test_blank_zero_balance_is_filled_when_both_ends_prove_it():
+    """Money in, the same money out: the bank leaves the zero balance blank (Vietcombank USD)."""
+    rows = [(None, 500, 500), (500, None, None), (None, 300, 300), (300, None, None)]
+    txs = resolve(mk(rows), 0, closing=0)
+    assert [t.balance for t in txs] == [500, 0, 300, 0]
+    assert all(t.status == 'OK' and not t.review_cells for t in txs)
+    assert 'để trống' in txs[1].notes[0]
+    assert chain_failures(txs, 0) == []
+
+
+def test_unreadable_nonzero_balance_still_needs_a_human():
+    rows = [(None, 500, 500), (200, None, None), (None, 300, 600)]
+    txs = resolve(mk(rows), 0)
+    assert txs[1].balance == 300 and txs[1].status == 'REVIEW' and 'balance' in txs[1].review_cells
+
+
+def test_zero_with_ink_in_the_cell_still_needs_a_human():
+    rows = [(None, 500, 500), (500, None, None), (None, 300, 300)]
+    txs = mk(rows)
+    txs[1].ocr_raw['balance_text'] = '8,0?'                    # something is printed there, just not readable
+    resolve(txs, 0)
+    assert txs[1].status == 'REVIEW'
+
+
+def test_last_balance_closes_on_the_printed_closing_balance():
+    rows = [(None, 500, 500), (None, 100, None)]
+    txs = resolve(mk(rows), 0, closing=600)
+    assert txs[1].balance == 600 and txs[1].status == 'REVIEW' and 'cuối kỳ' in txs[1].notes[0]
+    assert resolve(mk(rows), 0, closing=700)[1].suggestions == {}

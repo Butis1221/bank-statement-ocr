@@ -26,6 +26,11 @@ def process_job(d: Path, password=None, bank=None, progress=None) -> dict:
     import diagnostics
     from pipeline import NeedsScanWorker
     pl = Pipeline(settings, progress or (lambda *a: None))
+    try:                                             # a big scan is made smaller first (also for the OCR machine)
+        import optimize
+        optimize.shrink(d / 'input.pdf', password, progress)
+    except Exception:
+        logging.getLogger('jobrunner').exception('optimize skipped')
     try:
         res = pl.run(d / 'input.pdf', d, password=password, bank=bank)
     except NeedsScanWorker:

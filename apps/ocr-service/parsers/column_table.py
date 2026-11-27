@@ -661,7 +661,8 @@ def _group(seq, fixed, h, pno):
     return recs
 
 
-NUMBER_IN_TEXT = re.compile(r'[-+(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?\)?')
+# "1,234,567" / "1.234,56", and a small amount with cents only ("0,00", "12.50") that is not part of a date
+NUMBER_IN_TEXT = re.compile(r'[-+(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?\)?|(?<![\d.,/])\d{1,3}[.,]\d{2}(?![\d.,/])')
 
 
 def _cut_at_bounds(t, bounds):
@@ -722,11 +723,17 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
 
     raw, vals, ok = {}, {}, {}
     for k in AMOUNT_KEYS:
-        if k in key_col and key_col[k] in first:
-            text = ''.join(t['text'] for t in first[key_col[k]])
-            v, sign, good = _amount(text, ocr)
-            raw[k], ok[k] = _text(first[key_col[k]]), good
-            vals[k] = (v, sign)
+        if k not in key_col:
+            continue
+        # on the date line, or else on the first line of the row that has it (the amounts of a two-line row
+        # can sit level with its second line: "20/07/2026" above, "3.249  29.836,56  29.836,56" below)
+        src = first if key_col[k] in first else next((r['cells'] for r in rows if key_col[k] in r['cells']), None)
+        if src is None:
+            continue
+        text = ''.join(t['text'] for t in src[key_col[k]])
+        v, sign, good = _amount(text, ocr)
+        raw[k], ok[k] = _text(src[key_col[k]]), good
+        vals[k] = (v, sign)
     deb = vals.get('debit', (None, 0))[0]
     cre = vals.get('credit', (None, 0))[0]
     pending = None

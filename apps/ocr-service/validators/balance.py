@@ -52,9 +52,10 @@ def _mark_review(t, cell, suggestion, note):
     t.notes.append(note)
 
 
-def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
+def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None, closing=None):
     """Apply the resolution order above, in place. `candidates(i, col)` returns
-    {value: [sources]} from the second OCR pass, or {} when not available."""
+    {value: [sources]} from the second OCR pass, or {} when not available. `closing`: the printed closing
+    balance, which ends the chain like a clearly read balance after the last row."""
     candidates = candidates or (lambda i, col: {})
     n = len(txs)
     prev = opening
@@ -125,6 +126,9 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
             if j > i and bj is not None and bj == acc:
                 closed_at = j
                 break
+            if j == n - 1 and bj is None and closing is not None and acc == closing:
+                closed_at = n                        # closes on the printed closing balance
+                break
         if closed_at is not None:
             run_bal = prev
             for k in range(i, closed_at):
@@ -132,6 +136,12 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
                 dk, ck, bk = _first_pass(tk)
                 run_bal += signed_amount(dk, ck)
                 tk.debit, tk.credit, tk.balance = dk, ck, run_bal
+                if run_bal == 0 and bk is None and not tk.ocr_raw.get('balance_text'):
+                    # nothing printed in the cell and the balance comes to exactly zero: banks leave a zero
+                    # balance blank. Both ends of the chain are read clearly, so the zero is certain.
+                    tk.notes.append('Ô số dư để trống trên sao kê (số dư bằng 0); đã điền 0, khớp chính xác với '
+                                    'số dư dòng trước và sau.')
+                    continue
                 if bk is not None and str(run_bal).startswith(str(bk)):
                     seen = f'OCR chỉ đọc được một phần "{money_text(bk)}" (khớp phần đầu).'
                 elif bk is None:
@@ -140,7 +150,8 @@ def resolve(txs, opening, candidates: Callable[[int, str], dict] | None = None):
                     seen = f'OCR đọc được "{money_text(bk)}".'
                 _mark_review(tk, 'balance', run_bal,
                              f'Số dư đề xuất {money_text(run_bal)}: lấy số dư dòng {i} cộng/trừ các số tiền đọc rõ, '
-                             f'khép kín chính xác với số dư đọc rõ ở dòng {closed_at + 1}. {seen} '
+                             f'khép kín chính xác với ' + (f'số dư đọc rõ ở dòng {closed_at + 1}' if closed_at < n
+                                                           else 'số dư cuối kỳ in trên sao kê') + f'. {seen} '
                              f'Cần đối chiếu ảnh gốc.')
             prev = txs[closed_at - 1].balance
             i = closed_at

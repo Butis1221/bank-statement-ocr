@@ -58,7 +58,7 @@ services:
       - key: MALLOC_ARENA_MAX
         value: "2"
       - key: MAX_UPLOAD_MB
-        value: "20"
+        value: "60"
       - key: MAX_ACTIVE_JOBS
         value: "2"
       - key: MAX_QUEUE

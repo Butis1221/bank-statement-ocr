@@ -107,3 +107,42 @@ def test_scanned(layout, tmp_path):
     assert res.source_type == 'scan'
     assert res.bank == BANK[layout]
     _check(res, truth, opening, exact_text=False)
+
+
+def test_amounts_on_second_line_blank_zero_balances(tmp_path):
+    """Vietcombank USD scan: date on the first line of a row, row number / doc no / amounts on the second;
+    a balance of zero left blank; closing balance printed as "0,00"."""
+    from models import Money
+    from parsers.column_table import read_statement
+    from validators.balance import resolve
+    h = 40
+
+    def tok(text, x0, x1, y):
+        return {'text': text, 'x0': x0, 'x1': x1, 'y0': y - h / 2, 'y1': y + h / 2, 'xc': (x0 + x1) / 2, 'yc': y,
+                'score': 0.99}
+    boxes = [tok('STT', 60, 160, 100), tok('Ngày GD', 400, 700, 100), tok('Số tiền ghi nợ/ Debit', 900, 1300, 100),
+             tok('Số tiền ghi có/ Credit', 1500, 1900, 100), tok('Số dư/ Balance', 2100, 2400, 100),
+             tok('Nội dung chi tiết', 2800, 3300, 100)]
+    y = 200
+    rows = [('1', '20/07/2026', None, '29.836,56', '29.836,56'), ('2', '20/07/2026', '29.836,56', None, None),
+            ('3', '10/08/2026', None, '38.740,00', '38.740,00'), ('4', '10/08/2026', '38.740,00', None, None)]
+    for stt, date, deb, cre, bal in rows:
+        boxes.append(tok(date, 400, 700, y))
+        boxes += [tok(stt, 60, 120, y + 50), tok('3.249', 400, 600, y + 50), tok('PAYMENT FOR CONTRACT', 2600, 3400, y + 50)]
+        for v, x0, x1 in ((deb, 1150, 1450), (cre, 1750, 2050), (bal, 2250, 2550)):
+            if v:
+                boxes.append(tok(v, x0, x1, y + 50))
+        boxes.append(tok('INVOICE NO 12', 2600, 3200, y + 100))
+        y += 260
+    boxes += [tok('Tổng số:', 40, 300, y), tok('68.576,56', 1150, 1450, y), tok('68.576,56', 1750, 2050, y),
+              tok('Số dư cuối kỳ:', 40, 500, y + 80), tok('0,00', 2250, 2450, y + 80)]
+    Money.decimals = 2
+    try:
+        parsed = read_statement({1: boxes}, {1: 'scan'})
+        recs = parsed['records']
+        assert [r['debit'] for r in recs] == [None, 2983656, None, 3874000]
+        assert [r['credit'] for r in recs] == [2983656, None, 3874000, None]
+        assert [r['balance'] for r in recs] == [2983656, None, 3874000, None]
+        assert parsed['footer'].get('ending_balance') == 0
+    finally:
+        Money.decimals = 0

@@ -387,7 +387,7 @@ class Pipeline:
                 cache[key] = reader.amount_candidates(cb.page, (cb.x0, cb.y0, cb.x1, cb.y1))
             return cache[key]
 
-        resolve(txs, opening, candidates)
+        resolve(txs, opening, candidates, closing=footer.get('ending_balance'))
         check_dates(txs, header.get('period_from'), header.get('period_to'), present)
         check_txn_ids(txs, adapter, fields=present)
 
@@ -405,6 +405,10 @@ class Pipeline:
             if len(vals) >= 2:
                 footer['total_debit'], footer['total_credit'] = vals[0], vals[1]
         rec = reconcile(txs, opening, opening_src, footer, header.get('opening_ocr'))
+        import optimize
+        shrunk = optimize.note_text(out)
+        if shrunk:
+            rec.checks.insert(0, Check(name='Tối ưu tệp', ok=True, detail=shrunk))
         if newest_first:
             rec.checks.insert(0, Check(name='Thứ tự giao dịch', ok=True,
                                        detail='Sao kê in giao dịch mới nhất trước; đã xếp lại theo thời gian (cũ trước, mới sau)'))
