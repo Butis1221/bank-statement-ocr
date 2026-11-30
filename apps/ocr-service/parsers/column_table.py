@@ -82,7 +82,10 @@ def _lines(tokens):
 
 
 def _text(toks):
-    return ' '.join(t['text'] for t in sorted(toks, key=lambda t: t['x0']))
+    out = ''
+    for t in sorted(toks, key=lambda t: t['x0']):
+        out += ('' if not out or t.get('glued') else ' ') + t['text']   # a word cut at a column edge stays one word
+    return out
 
 
 def _has_values(ln):
@@ -306,6 +309,56 @@ def _bounds(cols, lines, h):
     return _money_edges(bounds, cols, rows, h)
 
 
+UNGLUE_DATE = re.compile(r'(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})(?=\d)')
+UNGLUE_AMOUNT = re.compile(r'(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?)(?=[^\W\d_])')
+LEAD_DATE = re.compile(r'^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?')
+
+
+def _text_after_dates(rows, cols, key_col, h):
+    """A date column whose text runs straight into the next column ("10/01/2026 Phi DV SMS Banking", no gap
+    to cut at): on every line, words after the date belong to the next column. Lines without a date (the
+    description going on) use the date's end of the lines around them: on a photo it drifts down the page."""
+    date_js = [key_col[k] for k in ('booking', 'value') if k in key_col and key_col[k] + 1 < len(cols)
+               and cols[key_col[k] + 1]['key'] not in ('booking', 'value')]
+    for j in date_js:
+        pts = []
+        for r in rows:
+            toks = r['cells'].get(j, [])
+            new = []
+            for t in toks:                                 # "27/05/2026TO": the date, then the text
+                m = LEAD_DATE.match(t['text'])
+                rest = t['text'][m.end():].strip() if m else ''
+                if m and re.search(r'[^\W\d_]', rest):
+                    w = (t['x1'] - t['x0']) / max(len(t['text']), 1)
+                    cut = t['x0'] + w * m.end()
+                    new += [{**t, 'text': t['text'][:m.end()], 'x1': cut, 'xc': (t['x0'] + cut) / 2},
+                            {**t, 'text': rest, 'x0': cut, 'xc': (cut + t['x1']) / 2}]
+                else:
+                    new.append(t)
+            if toks:
+                r['cells'][j] = new
+            ends = [t['x1'] for t in new if LEAD_DATE.match(t['text'])]
+            if ends:
+                pts.append((r['ln']['yc'], max(ends)))
+        if len(pts) < 3:
+            continue
+        ys, xs = zip(*sorted(pts))
+        for r in rows:
+            toks = r['cells'].get(j)
+            if not toks:
+                continue
+            end = float(np.interp(r['ln']['yc'], ys, xs))
+            move = [t for t in toks if t['x0'] >= end - 0.5 * h and re.search(r'[^\W\d_]', t['text'])
+                    and not LEAD_DATE.match(t['text']) and not TIME_RE.search(t['text'])]
+            if move:
+                keep = [t for t in toks if t not in move]
+                if keep:
+                    r['cells'][j] = keep
+                else:
+                    del r['cells'][j]
+                r['cells'][j + 1] = sorted(move + r['cells'].get(j + 1, []), key=lambda t: t['x0'])
+
+
 LEAD_AMOUNT = re.compile(r'^[-(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?')
 
 
@@ -402,6 +455,15 @@ def _summary(ln_plain, amounts, footer, header):
     if not amounts:
         return False
     kind = _label(ln_plain)
+    if kind in ('opening', 'closing') and len(amounts) > 1:
+        # two "label: amount" pairs on one line ("Số dư cuối ngày ... 168,905,607   Doanh số có tháng: 438,568,960"):
+        # the first amount after the label is its own
+        m = (OPENING_RE if kind == 'opening' else CLOSING_RE).search(ln_plain)
+        if m:
+            at = [(ln_plain.find(flat(txt), m.end()), (v, txt)) for v, txt in amounts]
+            after = sorted(a for a in at if a[0] >= 0)
+            if after:
+                amounts = [after[0][1]]
     if kind == 'opening':
         if header.get('opening_ocr_value') is None:
             header.update(opening_ocr=amounts[-1][1], opening_ocr_value=amounts[-1][0], opening_ocr_fmt_ok=True)
@@ -437,7 +499,8 @@ def read_statement(page_boxes, page_kind):
             if cols is None:
                 above += [ln for ln in lines if ln['y1'] < found[1] - 2 * h]
             cols = found[0]
-            data = [ln for ln in lines if ln['y0'] > found[1] - 0.2 * h]
+            # below the header: by the line's middle (a tall OCR box of the first row can reach into the header)
+            data = [ln for ln in lines if ln['y0'] > found[1] - 0.2 * h or ln['yc'] > found[1] + 0.2 * h]
         elif cols is not None:
             data = lines
         else:
@@ -455,8 +518,9 @@ def read_statement(page_boxes, page_kind):
     for ln in above:
         t = _text(ln['toks'])
         p = flat(t)
-        amounts = [(v, t2['text']) for t2 in ln['toks'] for v, _, ok in [_amount(t2['text'], False)]
-                   if v is not None and ok and GROUPED.search(t2['text'])]
+        # "15/11/2026168,905,607", "168,905,607Doanh": a date or a word glued to the amount
+        words = [w for t2 in ln['toks'] for w in UNGLUE_AMOUNT.sub(r'\1 ', UNGLUE_DATE.sub(r'\1 ', t2['text'])).split()]
+        amounts = [(v, w) for w in words for v, _, ok in [_amount(w, False)] if v is not None and ok and GROUPED.search(w)]
         _summary(p, amounts, footer, header)
     _settle_signs(records, header.get('opening_ocr_value'))
     _settle_ids(records, cols)
@@ -533,6 +597,7 @@ def _read_page(pno, lines, cols, h, ocr, header, footer, records):
         return any(_date(_text(c[j]), ocr) for j in date_cols if j in c)
 
     rows = [{'ln': ln, 'cells': cells_of(ln)} for ln in lines]
+    _text_after_dates(rows, cols, key_col, h)
     for r in rows:
         r['anchor'] = is_anchor(r['cells'])
     # a value printed a little above or below its row's date line belongs to that row
@@ -704,13 +769,17 @@ def _cut_at_bounds(t, bounds):
     cuts = [round((b - t['x0']) / w) for b in bounds if t['x0'] + 1.5 * w < b < t['x1'] - 1.5 * w]
     if not cuts:
         return [t]
-    m = LEAD_AMOUNT.match(text)                       # "9,051,990API000785578": cut exactly after the amount
+    m = LEAD_AMOUNT.match(text) or LEAD_DATE.match(text)   # "9,051,990API000785578": cut right after the amount
     if m:
         cuts = [m.end() if abs(c - m.end()) <= 3 else c for c in cuts]
     out, done = [], 0
     for c in cuts + [len(text)]:
         if c > done and text[done:c].strip():
-            out.append({**t, 'text': text[done:c].strip(), 'x0': t['x0'] + w * done, 'x1': t['x0'] + w * c})
+            piece = {**t, 'text': text[done:c].strip(), 'x0': t['x0'] + w * done, 'x1': t['x0'] + w * c}
+            # the second half of a word cut in two: joined back without a space if both halves meet again
+            piece['glued'] = bool(out) and text[done - 1:done + 1].strip() == text[done - 1:done + 1] and \
+                text[done - 1].isalnum() and text[done].isalnum()
+            out.append(piece)
         done = c
     return out
 

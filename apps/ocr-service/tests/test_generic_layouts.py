@@ -146,3 +146,51 @@ def test_amounts_on_second_line_blank_zero_balances(tmp_path):
         assert parsed['footer'].get('ending_balance') == 0
     finally:
         Money.decimals = 0
+
+
+def test_agribank_photo_shapes():
+    """Agribank page photographed: description runs straight on from the date (no gap to cut at) and the
+    date's end drifts right down the page; the first row's tall box reaches into the header; the balance
+    is right-aligned far right of its title, glued to the reference; a header line holds two label/amount
+    pairs, the amount glued to the next word."""
+    from parsers.column_table import read_statement
+    h = 40
+
+    def tok(text, x0, x1, y, y0=None):
+        return {'text': text, 'x0': x0, 'x1': x1, 'y0': y0 if y0 is not None else y - h / 2, 'y1': y + h / 2,
+                'xc': (x0 + x1) / 2, 'yc': y, 'score': 0.99}
+    boxes = [tok('Số dư cuối ngày /Ending balance', 100, 700, 40), tok('15/11/2026', 800, 1000, 40),
+             tok('168,905,607Doanh', 1100, 1500, 40), tok('số có tháng /Monthly plus credit:', 1520, 2100, 40),
+             tok('438,568,960', 2200, 2450, 40),
+             tok('Ngày', 260, 340, 100), tok('Ghi chú', 560, 700, 100), tok('Nợ', 1040, 1100, 100),
+             tok('Có', 1330, 1390, 100), tok('Số dư', 1630, 1740, 100), tok('Số tham chiếu', 2000, 2200, 100),
+             tok('Date', 270, 340, 130), tok('Remark', 580, 690, 130), tok('Dr', 1050, 1090, 130),
+             tok('Cr', 1340, 1380, 130), tok('Balance', 1640, 1740, 130), tok('Ref.no', 2050, 2160, 130)]
+    rows = [('Phi DV SMS Banking T12/2025', '55,000', None, '2,945,700', None),
+            ('Thu phi quan ly tai khoan', '11,000', None, '2,934,700', 'API000785578'),
+            ('Lai tien gui', None, '500', '2,935,200', None),
+            ('Cty TNHH MTV An Thanh Nam', None, '412,500,000', '415,435,200', 'EB20260420084906')]
+    y = 190
+    for i, (desc, deb, cre, bal, ref) in enumerate(rows):
+        drift = 12 * i                                                    # the photo: dates end further right
+        y0 = y - h / 2 - (30 if i == 0 else 0)                            # first row: a tall box
+        boxes.append(tok(f'{10 + i:02d}/01/2026', 230 + drift, 400 + drift, y, y0))
+        x = 404 + drift
+        for w in desc.split():
+            boxes.append(tok(w, x, x + 18 * len(w), y))
+            x += 18 * len(w) + 14
+        if deb:
+            boxes.append(tok(deb, 1250 - 18 * len(deb), 1250, y))
+        if cre:
+            boxes.append(tok(cre, 1560 - 18 * len(cre), 1560, y))
+        boxes.append(tok(bal + (ref or ''), 1900 - 18 * len(bal), 1900 + 18 * len(ref or ''), y))
+        y += 70
+    boxes.append(tok('chuyen tien phi thue xuong', 404 + 36, 404 + 36 + 18 * 26, y - 35))   # 2nd line of the last row
+    parsed = read_statement({1: boxes}, {1: 'scan'})
+    recs = parsed['records']
+    assert len(recs) == 4
+    assert [r['description'] for r in recs] == ['Phi DV SMS Banking T12/2025', 'Thu phi quan ly tai khoan',
+                                                'Lai tien gui', 'Cty TNHH MTV An Thanh Nam chuyen tien phi thue xuong']
+    assert [r['balance'] for r in recs] == [2945700, 2934700, 2935200, 415435200]
+    assert [r['txn_id'] for r in recs] == ['', 'API000785578', '', 'EB20260420084906']
+    assert parsed['footer'].get('ending_balance') == 168905607
