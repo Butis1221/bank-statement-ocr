@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,13 +62,14 @@ func (a *App) workerInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := filepath.Join(a.jobsDir(), id)
-	if _, err := os.Stat(filepath.Join(dir, "input.pdf")); err != nil {
+	photos := jobPhotos(dir) // photos not turned into input.pdf yet: the worker does it
+	if _, err := os.Stat(filepath.Join(dir, "input.pdf")); err != nil && len(photos) == 0 {
 		fail(w, http.StatusGone, "Không tìm thấy tệp đã tải lên (máy chủ đã khởi động lại). Hãy tải lên lại.")
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
-	for _, name := range []string{"input.pdf", "template.json", "template.bin", "optimized.json", "photos.json"} {
+	for _, name := range append([]string{"input.pdf", "template.json", "template.bin", "optimized.json", "photos.json"}, photos...) {
 		if err := addFile(tw, dir, name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("worker input %s/%s: %v", id, name, err)
 			return
@@ -163,6 +165,9 @@ func (a *App) workerResult(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = os.Remove(filepath.Join(dir, "input.pdf")) // processed elsewhere: the original is not kept here either
+	for _, name := range jobPhotos(dir) {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 	writeJSON(w, http.StatusOK, map[string]int{"files": len(names)})
 }
 
@@ -215,4 +220,15 @@ func (a *App) wakeRemote(reason string) {
 			}
 		}
 	}()
+}
+
+// jobPhotos lists the photos of an upload still waiting to become input.pdf (photo_001.jpg, ...), in page order.
+func jobPhotos(dir string) []string {
+	matches, _ := filepath.Glob(filepath.Join(dir, "photo_[0-9][0-9][0-9].*"))
+	names := make([]string, 0, len(matches))
+	for _, m := range matches {
+		names = append(names, filepath.Base(m))
+	}
+	sort.Strings(names)
+	return names
 }

@@ -35,6 +35,7 @@ from pathlib import Path
 import httpx
 
 import main                                          # run_isolated, failure_message, archive_job
+import photos
 from config import settings
 from jobqueue import JobCancelled, JobQueue
 
@@ -176,9 +177,9 @@ def download_input(job_id, d: Path):
     d.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
         for m in tf.getmembers():
-            if m.isfile() and m.name in INPUT_FILES:
+            if m.isfile() and (m.name in INPUT_FILES or photos.PATTERN.match(m.name)):
                 (d / m.name).write_bytes(tf.extractfile(m).read())
-    if not (d / 'input.pdf').exists() or not (d / 'template.json').exists():
+    if not ((d / 'input.pdf').exists() or photos.photos_in(d)) or not (d / 'template.json').exists():
         raise RuntimeError('incomplete input from the server')
 
 

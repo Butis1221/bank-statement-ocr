@@ -1097,3 +1097,33 @@ func TestPhotoUploads(t *testing.T) {
 		want(t, resp.StatusCode == 400, "%v refused: %d %s", bad, resp.StatusCode, out)
 	}
 }
+
+func TestPhotosGoToTheRemoteWorker(t *testing.T) {
+	sum := sha256.Sum256([]byte("worker-secret"))
+	g := newRig(t, func(c *Config) { c.WorkerTokenSHA256 = hex.EncodeToString(sum[:]); c.MaxActiveJobs = 0 })
+	c := g.client()
+	jpg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("page one")...)
+	png := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, []byte("page two")...)
+	body, ctype := uploadMany(map[string][]byte{"a.jpg": jpg, "b.png": png}, []string{"a.jpg", "b.png"})
+	_, out := g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+	jid := decode(t, out)["id"].(string)
+	g.store.mu.Lock()
+	g.store.jobs[jid].State = "running" // the Mac claimed it before anything turned the photos into a PDF
+	g.store.mu.Unlock()
+	resp, out := g.do(c, "GET", "/worker/jobs/"+jid+"/input", nil, "Authorization", "Bearer worker-secret")
+	want(t, resp.StatusCode == 200, "input: %d %s", resp.StatusCode, out)
+	files := map[string]string{}
+	tr := tar.NewReader(strings.NewReader(out))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		b, _ := io.ReadAll(tr)
+		files[h.Name] = string(b)
+	}
+	want(t, files["photo_001.jpg"] == string(jpg) && files["photo_002.png"] == string(png) && files["template.json"] != "",
+		"photos sent: %v", len(files))
+	_, hasPDF := files["input.pdf"]
+	want(t, !hasPDF, "no input.pdf yet")
+}
