@@ -303,6 +303,38 @@ def _bounds(cols, lines, h):
                 best = (key, x)
             k = j
         bounds.append(best[1])
+    return _money_edges(bounds, cols, rows, h)
+
+
+LEAD_AMOUNT = re.compile(r'^[-(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?')
+
+
+def _money_edges(bounds, cols, rows, h):
+    """An amount column printed right-aligned, far right of its title ("Số dư" over "    9,051,990"), can get
+    its edge cut left of its values: the column then holds nothing and its amounts start the next column's
+    cells (OCR even glues them to the next value: "9,051,990API000785578"). Move that edge right, past them."""
+    bounds = list(bounds)
+    money = ('debit', 'credit', 'balance', 'amount')
+    for j, a in enumerate(cols[:-1]):
+        if a['key'] not in money or cols[j + 1]['key'] in money:   # amounts in a money column are its own
+            continue
+        lo = bounds[j - 1] if j > 0 else -1e9
+        hi = bounds[j + 1] if j + 1 < len(bounds) else 1e9
+        own, spill = 0, []
+        for ln in rows:
+            for t in ln['toks']:
+                xc = (t['x0'] + t['x1']) / 2
+                m = LEAD_AMOUNT.match(t['text'].replace(' ', ''))
+                if lo <= xc < bounds[j] and m:
+                    own += 1
+                elif bounds[j] - 0.5 * h <= t['x0'] < hi and m:
+                    w = (t['x1'] - t['x0']) / max(len(t['text']), 1)
+                    spill.append(t['x0'] + w * len(m.group(0)))
+        if len(spill) >= 3 and own < 0.3 * len(spill):
+            edge = statistics.median(sorted(spill)[len(spill) // 2:]) + 0.6 * h
+            edge = max(edge, max(x for x in spill if x < hi) + 0.2 * h)
+            if edge < hi:
+                bounds[j] = edge
     return bounds
 
 
@@ -672,6 +704,9 @@ def _cut_at_bounds(t, bounds):
     cuts = [round((b - t['x0']) / w) for b in bounds if t['x0'] + 1.5 * w < b < t['x1'] - 1.5 * w]
     if not cuts:
         return [t]
+    m = LEAD_AMOUNT.match(text)                       # "9,051,990API000785578": cut exactly after the amount
+    if m:
+        cuts = [m.end() if abs(c - m.end()) <= 3 else c for c in cuts]
     out, done = [], 0
     for c in cuts + [len(text)]:
         if c > done and text[done:c].strip():

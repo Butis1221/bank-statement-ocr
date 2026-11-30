@@ -406,9 +406,13 @@ class Pipeline:
                 footer['total_debit'], footer['total_credit'] = vals[0], vals[1]
         rec = reconcile(txs, opening, opening_src, footer, header.get('opening_ocr'))
         import optimize
+        import photos
         shrunk = optimize.note_text(out)
         if shrunk:
             rec.checks.insert(0, Check(name='Tối ưu tệp', ok=True, detail=shrunk))
+        from_photos = photos.note_text(out)
+        if from_photos:
+            rec.checks.insert(0, Check(name='Ảnh chụp', ok=True, detail=from_photos))
         if newest_first:
             rec.checks.insert(0, Check(name='Thứ tự giao dịch', ok=True,
                                        detail='Sao kê in giao dịch mới nhất trước; đã xếp lại theo thời gian (cũ trước, mới sau)'))

@@ -279,7 +279,7 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	var filename, password, bank, templateID string
-	gotFile := false
+	gotFile, gotPDF, nPhotos, total := false, false, 0, int64(0)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -291,25 +291,45 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 		}
 		switch part.FormName() {
 		case "file":
-			filename = part.FileName()
-			head := make([]byte, 4)
-			if _, err := io.ReadFull(part, head); err != nil || string(head) != "%PDF" {
-				fail(w, http.StatusBadRequest, "Tệp không phải PDF")
+			// one PDF, or photos of the pages (one per page, in the order they come)
+			head := make([]byte, 12)
+			hn, _ := io.ReadFull(part, head)
+			kind := sniffUpload(head[:hn])
+			switch {
+			case kind == "":
+				fail(w, http.StatusBadRequest, "Tệp không phải PDF hay ảnh (JPG, PNG, HEIC, WebP)")
+				return
+			case kind == ".pdf" && (gotPDF || nPhotos > 0), kind != ".pdf" && gotPDF:
+				fail(w, http.StatusBadRequest, "Gửi một tệp PDF, hoặc các ảnh chụp từng trang — không gửi lẫn hay nhiều PDF")
+				return
+			case kind != ".pdf" && nPhotos >= maxPhotos:
+				fail(w, http.StatusBadRequest, fmt.Sprintf("Tối đa %d ảnh một lần", maxPhotos))
 				return
 			}
-			f, err := os.Create(filepath.Join(dir, "input.pdf.part"))
+			name := "input.pdf.part"
+			if kind == ".pdf" {
+				gotPDF = true
+			} else {
+				nPhotos++
+				name = fmt.Sprintf("photo_%03d%s", nPhotos, kind)
+			}
+			if filename == "" {
+				filename = part.FileName()
+			}
+			f, err := os.Create(filepath.Join(dir, name))
 			if err != nil {
 				failErr(w, err)
 				return
 			}
-			_, _ = f.Write(head)
-			n, err := io.Copy(f, io.LimitReader(part, maxBytes-3))
+			_, _ = f.Write(head[:hn])
+			n, err := io.Copy(f, io.LimitReader(part, maxBytes-total-int64(hn)+1))
 			_ = f.Close()
 			if err != nil {
 				failErr(w, tooLarge(err, tooBig))
 				return
 			}
-			if n+4 > maxBytes {
+			total += n + int64(hn)
+			if total > maxBytes {
 				fail(w, http.StatusRequestEntityTooLarge, tooBig)
 				return
 			}
@@ -327,8 +347,11 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !gotFile {
-		fail(w, http.StatusUnprocessableEntity, "Chưa chọn tệp PDF")
+		fail(w, http.StatusUnprocessableEntity, "Chưa chọn tệp PDF hoặc ảnh")
 		return
+	}
+	if nPhotos > 1 {
+		filename = fmt.Sprintf("%s (+%d ảnh)", filename, nPhotos-1)
 	}
 
 	// snapshot of the template: later edits or deletion do not change this job's output
@@ -369,9 +392,11 @@ func (a *App) createJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := os.Rename(filepath.Join(dir, "input.pdf.part"), filepath.Join(dir, "input.pdf")); err != nil {
-		failErr(w, err)
-		return
+	if gotPDF { // photos are turned into input.pdf by the OCR worker
+		if err := os.Rename(filepath.Join(dir, "input.pdf.part"), filepath.Join(dir, "input.pdf")); err != nil {
+			failErr(w, err)
+			return
+		}
 	}
 	job := &Job{ID: id, Owner: owner, Filename: filename, Template: str(tpl["name"]), CreatedAt: nowSec()}
 	if err := a.store.CreateJob(ctx, job, password, bank); err != nil {
@@ -637,4 +662,33 @@ func (a *App) jobCorrections(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(summary)
+}
+
+// maxPhotos: pages that can come as photos in one upload.
+const maxPhotos = 60
+
+// sniffUpload names what an upload is from its first bytes: ".pdf", an image extension, or "" (refused).
+func sniffUpload(h []byte) string {
+	switch {
+	case bytes.HasPrefix(h, []byte("%PDF")):
+		return ".pdf"
+	case bytes.HasPrefix(h, []byte{0xFF, 0xD8, 0xFF}):
+		return ".jpg"
+	case bytes.HasPrefix(h, []byte{0x89, 'P', 'N', 'G'}):
+		return ".png"
+	case len(h) >= 12 && string(h[:4]) == "RIFF" && string(h[8:12]) == "WEBP":
+		return ".webp"
+	case len(h) >= 12 && string(h[4:8]) == "ftyp":
+		switch string(h[8:12]) {
+		case "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1":
+			return ".heic"
+		case "avif", "avis":
+			return ".avif"
+		}
+	case bytes.HasPrefix(h, []byte("II*\x00")), bytes.HasPrefix(h, []byte("MM\x00*")):
+		return ".tif"
+	case bytes.HasPrefix(h, []byte("BM")):
+		return ".bmp"
+	}
+	return ""
 }

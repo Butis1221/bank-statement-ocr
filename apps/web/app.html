@@ -35,15 +35,15 @@
   <section id="tab-convert">
     <div class="pagehead">
       <h1>Chuyển sao kê PDF sang Excel</h1>
-      <p class="muted">Chọn template, tải PDF lên. Kết quả được kiểm tra số dư từng dòng trước khi bạn tải về.</p>
+      <p class="muted">Chọn template, tải PDF hoặc ảnh chụp các trang lên. Kết quả được kiểm tra số dư từng dòng trước khi bạn tải về.</p>
     </div>
     <form id="upload" class="card upload">
       <label class="drop" id="drop">
-        <input type="file" name="file" id="pdfFile" accept="application/pdf,.pdf" required>
-        <span class="drop-icon" aria-hidden="true">PDF</span>
+        <input type="file" name="file" id="pdfFile" accept="application/pdf,.pdf,image/*,.heic,.heif" multiple required>
+        <span class="drop-icon" id="dropIcon" aria-hidden="true">PDF</span>
         <span class="drop-text">
-          <b id="dropMain">Kéo thả tệp PDF sao kê vào đây</b>
-          <span class="muted" id="dropSub">hoặc bấm để chọn tệp · bản có lớp chữ hoặc bản scan</span>
+          <b id="dropMain">Kéo thả PDF hoặc ảnh chụp sao kê vào đây</b>
+          <span class="muted" id="dropSub">hoặc bấm để chọn · PDF, bản scan, hoặc ảnh chụp từng trang</span>
         </span>
       </label>
       <div class="grid3">

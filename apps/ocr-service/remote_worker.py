@@ -45,7 +45,7 @@ WORKER_ID = os.environ.get('WORKER_ID') or f'remote-{socket.gethostname().split(
 ACTIVE_WINDOW = float(os.environ.get('REMOTE_ACTIVE_SECONDS', '180'))     # keep polling this long after work
 SAFETY_POLL = float(os.environ.get('REMOTE_SAFETY_POLL', '1800'))
 CLOUDFLARED = os.environ.get('CLOUDFLARED', shutil.which('cloudflared') or 'cloudflared')
-INPUT_FILES = {'input.pdf', 'template.json', 'template.bin', 'optimized.json'}
+INPUT_FILES = {'input.pdf', 'template.json', 'template.bin', 'optimized.json', 'photos.json'}
 RESULT_RE = re.compile(r'^(result\.json|preview\.json|template\.json|template\.bin|output\.xlsx|output\.xls|'
                        r'pages/p[0-9]{2,4}\.jpg|crops/[A-Za-z0-9_\-]{1,80}\.png)$')
 

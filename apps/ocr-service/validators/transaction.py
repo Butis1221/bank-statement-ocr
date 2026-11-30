@@ -39,11 +39,15 @@ def check_txn_ids(txs, adapter, min_score=0.80, fields=None):
     """Format + date code embedded in the id (bank specific) + duplicates."""
     if fields is not None and 'txn_id' not in fields:
         return
+    # a reference column the bank fills only for some transactions (Agribank "Số tham chiếu"): an empty cell
+    # is printed empty, not unread
+    often_blank = sum(1 for t in txs if not t.txn_id) >= max(2, 0.3 * len(txs))
     for t in txs:
         if 'txn_id' in t.confirmed_cells:
             continue
         if not t.txn_id:
-            _flag(t, 'txn_id', 'Không đọc được Số GD.')
+            if not often_blank:
+                _flag(t, 'txn_id', 'Không đọc được Số GD.')
             continue
         ok = adapter.txn_id_date_ok(t.txn_id, t.booking_date, t.value_date)
         if ok is False:
@@ -52,7 +56,8 @@ def check_txn_ids(txs, adapter, min_score=0.80, fields=None):
             _flag(t, 'txn_id', f'Số GD đọc với độ tin cậy thấp ({t.confidence["txn_id"]:.2f}).')
     counts = Counter(t.txn_id for t in txs if t.txn_id)
     for t in txs:
-        if t.txn_id and counts[t.txn_id] > 1 and 'txn_id' not in t.confirmed_cells:
+        # a value without digits ("BANKNETIBFT") names a channel, it is not a transaction number
+        if t.txn_id and counts[t.txn_id] > 1 and any(ch.isdigit() for ch in t.txn_id) and 'txn_id' not in t.confirmed_cells:
             _flag(t, 'txn_id', f'Số GD "{t.txn_id}" xuất hiện {counts[t.txn_id]} lần (giao dịch trùng?).')
 
 

@@ -26,6 +26,9 @@ def process_job(d: Path, password=None, bank=None, progress=None) -> dict:
     import diagnostics
     from pipeline import NeedsScanWorker
     pl = Pipeline(settings, progress or (lambda *a: None))
+    if not (d / 'input.pdf').exists():               # photos of the pages: one PDF, read like a scan
+        import photos
+        photos.to_pdf(d, progress)
     try:                                             # a big scan is made smaller first (also for the OCR machine)
         import optimize
         optimize.shrink(d / 'input.pdf', password, progress)

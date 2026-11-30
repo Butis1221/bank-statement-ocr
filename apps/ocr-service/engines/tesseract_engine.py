@@ -81,6 +81,14 @@ def sideways(gray):
     small = cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
     _, ink = cv2.threshold(small, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     ink = ink.astype('float32')
-    rows, cols = ink.mean(axis=1), ink.mean(axis=0)
     jump = lambda v: float(abs(v[1:] - v[:-1]).mean())
-    return jump(cols) > 1.0 * jump(rows) + 1e-6
+    # a photo is never quite straight, and a tilt of a degree smears the line pattern of a page with little
+    # text: measure each direction at the small angle where its lines stand out most
+    h, w = ink.shape
+    across = along = 0.0
+    for a in (-3.0, -1.5, 0.0, 1.5, 3.0):
+        m = cv2.getRotationMatrix2D((w / 2, h / 2), a, 1.0)
+        r = cv2.warpAffine(ink, m, (w, h)) if a else ink
+        across = max(across, jump(r.mean(axis=1)))       # lines running left to right
+        along = max(along, jump(r.mean(axis=0)))         # lines running top to bottom
+    return along > 1.0 * across + 1e-6

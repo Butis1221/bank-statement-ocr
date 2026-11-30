@@ -261,18 +261,38 @@ function toast(text, kind) {
 
 // ---- choosing the PDF: the (invisible) file input covers the drop zone, so click and drop are native
 let LIMITS = { max_upload_mb: 50, max_active: 0, ttl_hours: 24 };
-const DROP_HINT = 'hoặc bấm để chọn tệp · bản có lớp chữ hoặc bản scan';
+const DROP_HINT = 'hoặc bấm để chọn · PDF, bản scan, hoặc ảnh chụp từng trang (chọn nhiều ảnh một lúc)';
+const MAX_PHOTOS = 60;
+const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+const isPhoto = (f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|avif|tiff?|bmp)$/i.test(f.name);
+const byName = (a, b) => a.name.localeCompare(b.name, 'vi', { numeric: true, sensitivity: 'base' });
+// the chosen files in the order they are sent: one PDF, or the photos sorted by name (IMG_0001, IMG_0002...)
+function chosenFiles() {
+  return [...$('pdfFile').files].sort(byName);
+}
 function showFile() {
-  const f = $('pdfFile').files[0];
-  if (f && !/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') {
-    toast('Chỉ nhận tệp PDF.', 'err'); $('pdfFile').value = ''; return showFile();
+  const files = chosenFiles();
+  const reject = (msg) => { toast(msg, 'err'); $('pdfFile').value = ''; return showFile(); };
+  const pdfs = files.filter(isPdf), photos = files.filter(isPhoto);
+  if (files.length && pdfs.length + photos.length < files.length) return reject('Chỉ nhận tệp PDF hoặc ảnh (JPG, PNG, HEIC, WebP).');
+  if (pdfs.length && files.length > 1) return reject('Chọn một tệp PDF, hoặc các ảnh chụp từng trang — không chọn lẫn hay nhiều PDF.');
+  if (photos.length > MAX_PHOTOS) return reject(`Tối đa ${MAX_PHOTOS} ảnh một lần.`);
+  const size = files.reduce((n, f) => n + f.size, 0);
+  if (size > LIMITS.max_upload_mb * 1048576) return reject(`Tổng dung lượng lớn hơn ${LIMITS.max_upload_mb} MB.`);
+  const mb = `${(size / 1048576).toFixed(1)} MB`;
+  $('drop').classList.toggle('has-file', files.length > 0);
+  $('dropIcon').textContent = photos.length ? 'ẢNH' : 'PDF';
+  if (!files.length) {
+    $('dropMain').textContent = 'Kéo thả PDF hoặc ảnh chụp sao kê vào đây';
+    $('dropSub').textContent = `${DROP_HINT} · tối đa ${LIMITS.max_upload_mb} MB`;
+  } else if (photos.length) {
+    $('dropMain').textContent = photos.length === 1 ? photos[0].name : `${photos.length} ảnh · ${photos.length} trang`;
+    $('dropSub').textContent = photos.length === 1 ? `${mb} · bấm để đổi hoặc chọn thêm ảnh`
+      : `Thứ tự trang: ${photos.map((f) => f.name).join(' → ')} · ${mb}`;
+  } else {
+    $('dropMain').textContent = files[0].name;
+    $('dropSub').textContent = `${mb} · bấm để đổi tệp khác`;
   }
-  if (f && f.size > LIMITS.max_upload_mb * 1048576) {
-    toast(`Tệp lớn hơn ${LIMITS.max_upload_mb} MB.`, 'err'); $('pdfFile').value = ''; return showFile();
-  }
-  $('drop').classList.toggle('has-file', !!f);
-  $('dropMain').textContent = f ? f.name : 'Kéo thả tệp PDF sao kê vào đây';
-  $('dropSub').textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · bấm để đổi tệp khác` : `${DROP_HINT} · tối đa ${LIMITS.max_upload_mb} MB`;
 }
 $('pdfFile').onchange = showFile;
 ['dragenter', 'dragover'].forEach((ev) => $('drop').addEventListener(ev, () => $('drop').classList.add('over')));
@@ -291,7 +311,10 @@ function uploadJob(form, onProgress) {          // XHR: fetch() cannot report up
       else reject(new Error((body && body.detail) || `Lỗi ${x.status}`));
     };
     x.onerror = () => reject(new Error('Mất kết nối khi đang tải lên. Hãy thử lại.'));
-    x.send(new FormData(form));
+    const fd = new FormData(form);
+    fd.delete('file');
+    chosenFiles().forEach((f) => fd.append('file', f, f.name));     // photos in page order
+    x.send(fd);
   });
 }
 

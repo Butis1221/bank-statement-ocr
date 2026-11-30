@@ -67,7 +67,7 @@ func (a *App) workerInput(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
-	for _, name := range []string{"input.pdf", "template.json", "template.bin", "optimized.json"} {
+	for _, name := range []string{"input.pdf", "template.json", "template.bin", "optimized.json", "photos.json"} {
 		if err := addFile(tw, dir, name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("worker input %s/%s: %v", id, name, err)
 			return

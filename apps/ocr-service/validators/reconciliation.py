@@ -60,7 +60,7 @@ def reconcile(txs, opening, opening_source, footer, opening_ocr_text=None):
     rec.checks.append(Check(name='Số giao dịch / STT (Rule 5)', ok=seq_ok,
                             detail=f'Trích xuất {len(txs)} giao dịch; STT cuối in trên sao kê: {last if last is not None else "không đọc được"}; '
                                    f'{n_match}/{n_read} STT đọc được khớp vị trí'))
-    ids = [t.txn_id for t in txs if t.txn_id]
+    ids = [t.txn_id for t in txs if t.txn_id and any(ch.isdigit() for ch in t.txn_id)]   # "BANKNETIBFT": a channel
     dup = len(ids) - len(set(ids))
     rec.checks.append(Check(name='Giao dịch trùng Số GD (Rule 5)', ok=dup == 0, detail=f'{dup} mã trùng'))
     review = [t for t in txs if t.status == 'REVIEW']

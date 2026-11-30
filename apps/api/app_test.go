@@ -1057,3 +1057,43 @@ func TestBuiltinTemplates(t *testing.T) {
 		want(t, decode(t, out)["template"] == name, "template %q -> %s", tplID, out)
 	}
 }
+
+func uploadMany(files map[string][]byte, order []string) (io.Reader, string) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, name := range order {
+		fw, _ := mw.CreateFormFile("file", name)
+		_, _ = fw.Write(files[name])
+	}
+	_ = mw.Close()
+	return &buf, mw.FormDataContentType()
+}
+
+func TestPhotoUploads(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.MaxActiveJobs = 0 })
+	c := g.client()
+	jpg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{1}, 100)...)
+	png := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, bytes.Repeat([]byte{2}, 100)...)
+	heic := append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, bytes.Repeat([]byte{3}, 100)...)
+	files := map[string][]byte{"trang1.jpg": jpg, "trang2.png": png, "trang3.HEIC": heic, "s.pdf": []byte("%PDF-1.7 x"), "x.txt": []byte("hello world!")}
+
+	body, ctype := uploadMany(files, []string{"trang1.jpg", "trang2.png", "trang3.HEIC"})
+	resp, out := g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+	want(t, resp.StatusCode == 200, "photos: %d %s", resp.StatusCode, out)
+	id := decode(t, out)["id"].(string)
+	dir := filepath.Join(g.app.jobsDir(), id)
+	for name, first := range map[string]byte{"photo_001.jpg": 0xFF, "photo_002.png": 0x89, "photo_003.heic": 0} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		want(t, err == nil && len(b) > 100 && b[0] == first, "%s saved whole: %v %d", name, err, len(b))
+	}
+	_, err := os.Stat(filepath.Join(dir, "input.pdf"))
+	want(t, os.IsNotExist(err), "no input.pdf for photos (the worker builds it)")
+	_, out = g.do(c, "GET", "/api/jobs/"+id, nil)
+	want(t, decode(t, out)["filename"] == "trang1.jpg (+2 ảnh)", "name: %s", out)
+
+	for _, bad := range [][]string{{"s.pdf", "trang1.jpg"}, {"trang1.jpg", "s.pdf"}, {"x.txt"}} {
+		body, ctype = uploadMany(files, bad)
+		resp, out = g.do(c, "POST", "/api/jobs", body, "Content-Type", ctype)
+		want(t, resp.StatusCode == 400, "%v refused: %d %s", bad, resp.StatusCode, out)
+	}
+}

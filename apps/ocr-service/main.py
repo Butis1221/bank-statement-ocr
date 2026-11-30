@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from config import settings
 from corrections import apply_corrections
 from exporters import template_io
+import photos
 from jobfiles import SPLIT_HINT, job_lock, load_result, save_result, summary
 from jobqueue import Archive, JobCancelled, JobQueue
 from models import StatementResult
@@ -222,7 +223,7 @@ def run_claimed(q, job: dict):
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
-        if not (d / 'input.pdf').exists():
+        if not (d / 'input.pdf').exists() and not (d.exists() and photos.photos_in(d)):
             q.fail(job_id, 'Không tìm thấy tệp đã tải lên (có thể đã hết hạn). Hãy tải lên lại.')
             return
         payload = json.dumps({'dir': str(d), 'password': job.get('password'), 'bank': job.get('bank')}).encode()

@@ -7,6 +7,7 @@ pypdfium2>=4.30
 opencv-python-headless>=4.10
 numpy>=1.26
 pillow>=10.4
+pillow-heif>=0.18   # photos from iPhones (HEIC)
 openpyxl>=3.1
 xlrd>=2.0      # read .xls templates
 xlwt>=1.3      # write .xls output (Excel 97-2003, for accounting imports)
