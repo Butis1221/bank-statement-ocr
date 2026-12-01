@@ -864,6 +864,10 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
         j = key_col[k]
         x0 = bounds[j - 1] if j > 0 else cols[0]['x0'] - 1.5 * h
         x1 = bounds[j] if j < len(bounds) else cols[-1]['x1'] + 1.5 * h
+        if k == 'desc':                              # words moved in from the date column lie left of the edge
+            xs = [t['x0'] for toks in col_lines('desc') for t in toks]
+            if xs:
+                x0 = min(x0, min(xs) - 0.2 * h)
         return (int(x0), int(y0), int(x1), int(y1))
     bboxes = {}
     for name, k in (('booking_date', 'booking'), ('time', 'booking'), ('value_date', 'value'), ('txn_id', 'seq'),
