@@ -14,6 +14,7 @@ Pages without a header of their own reuse the previous page's columns, with the 
 The input is the common "box" format, so scans, text pages and mixed files go through the same code.
 """
 import bisect
+import math
 import re
 import statistics
 import unicodedata
@@ -42,6 +43,34 @@ class NoTable(ValueError):
 
 
 # ---------------------------------------------------------------------- words and lines
+def _level(boxes):
+    """A photographed page: the rows slope a little (the page was rotated by its rules, or not at all), and a
+    word at the right edge sits at the height of the next row's left edge. The slope is the one OCR measured
+    on the long lines of text themselves (`tilt`: no stamp, shadow or ruling disturbs it), taken from the
+    lines nearest in height, because a page seen at an angle or a curled sheet does not slope evenly.
+    Every box is shifted to where it would be on a level page; `skew` is kept to find the place on the
+    page image again."""
+    wide = sorted((b['yc'], b['tilt']) for b in boxes
+                  if b.get('tilt') is not None and b['x1'] - b['x0'] > 8 * (b['y1'] - b['y0']) and len(b['text'].strip()) >= 8)
+    if len(wide) < 5:
+        return boxes
+    ys = np.array([y for y, _ in wide])
+    tilts = np.array([t for _, t in wide])
+    lo, hi = math.tan(math.radians(0.15)), math.tan(math.radians(4))
+    if not lo <= abs(float(np.median(tilts))) <= hi:
+        return boxes
+    cx = sum((b['x0'] + b['x1']) / 2 for b in boxes) / len(boxes)
+    k = min(7, len(wide))
+    out = []
+    for b in boxes:
+        a = float(np.median(tilts[np.argsort(np.abs(ys - b['yc']))[:k]]))     # the long lines nearest in height
+        lift = a * ((b['x0'] + b['x1']) / 2 - cx)
+        # the box around a sloping line is taller than the line by its width times the slope
+        grow = min(abs(a) * (b['x1'] - b['x0']) / 2, 0.4 * (b['y1'] - b['y0']))
+        out.append({**b, 'y0': b['y0'] - lift + grow, 'y1': b['y1'] - lift - grow, 'yc': b['yc'] - lift, 'skew': (a, cx)})
+    return out
+
+
 def _tokens(boxes):
     """Boxes (OCR lines or text-layer phrases) -> words, placed in proportion to their characters."""
     out = []
@@ -56,7 +85,7 @@ def _tokens(boxes):
                 continue
             x0 = b['x0'] + w * m.start()
             out.append({'text': t, 'x0': x0, 'x1': b['x0'] + w * m.end(), 'y0': b['y0'], 'y1': b['y1'],
-                        'yc': b['yc'], 'score': b.get('score', 1.0), 'box': id(b)})
+                        'yc': b['yc'], 'score': b.get('score', 1.0), 'box': id(b), 'skew': b.get('skew')})
     return out
 
 
@@ -320,26 +349,20 @@ def _text_after_dates(rows, cols, key_col, h):
     description going on) use the date's end of the lines around them: on a photo it drifts down the page."""
     date_js = [key_col[k] for k in ('booking', 'value') if k in key_col and key_col[k] + 1 < len(cols)
                and cols[key_col[k] + 1]['key'] not in ('booking', 'value')]
+    letter = re.compile(r'[^\W\d_]')
     for j in date_js:
-        pts = []
+        clean, rough = [], []                          # (y, x where the date ends): a date alone / glued to text
         for r in rows:
-            toks = r['cells'].get(j, [])
-            new = []
-            for t in toks:                                 # "27/05/2026TO": the date, then the text
+            for t in r['cells'].get(j, []):
                 m = LEAD_DATE.match(t['text'])
-                rest = t['text'][m.end():].strip() if m else ''
-                if m and re.search(r'[^\W\d_]', rest):
-                    w = (t['x1'] - t['x0']) / max(len(t['text']), 1)
-                    cut = t['x0'] + w * m.end()
-                    new += [{**t, 'text': t['text'][:m.end()], 'x1': cut, 'xc': (t['x0'] + cut) / 2},
-                            {**t, 'text': rest, 'x0': cut, 'xc': (cut + t['x1']) / 2}]
+                if not m:
+                    continue
+                if m.end() == len(t['text']):
+                    clean.append((r['ln']['yc'], t['x1']))
                 else:
-                    new.append(t)
-            if toks:
-                r['cells'][j] = new
-            ends = [t['x1'] for t in new if LEAD_DATE.match(t['text'])]
-            if ends:
-                pts.append((r['ln']['yc'], max(ends)))
+                    w = (t['x1'] - t['x0']) / max(len(t['text']), 1)
+                    rough.append((r['ln']['yc'], t['x0'] + w * m.end()))
+        pts = clean if len(clean) >= 3 else clean + rough    # a glued date's end is only an estimate
         if len(pts) < 3:
             continue
         ys, xs = zip(*sorted(pts))
@@ -348,14 +371,30 @@ def _text_after_dates(rows, cols, key_col, h):
             if not toks:
                 continue
             end = float(np.interp(r['ln']['yc'], ys, xs))
-            move = [t for t in toks if t['x0'] >= end - 0.5 * h and re.search(r'[^\W\d_]', t['text'])
-                    and not LEAD_DATE.match(t['text']) and not TIME_RE.search(t['text'])]
-            if move:
-                keep = [t for t in toks if t not in move]
-                if keep:
-                    r['cells'][j] = keep
+            new = []
+            for t in toks:                                 # "27/05/2026TO": the date, then the text
+                m = LEAD_DATE.match(t['text'])
+                rest = t['text'][m.end():].strip() if m else ''
+                if m and letter.search(rest):
+                    cut = min(max(end, t['x0'] + 1), t['x1'] - 1)
+                    new += [{**t, 'text': t['text'][:m.end()], 'x1': cut, 'xc': (t['x0'] + cut) / 2},
+                            {**t, 'text': rest, 'x0': cut, 'xc': (cut + t['x1']) / 2}]
                 else:
-                    del r['cells'][j]
+                    new.append(t)
+            # everything after the date except a time; also digits alone ("7604671": the description going on)
+            move = [t for t in new if t['x0'] >= end - 0.5 * h
+                    and not LEAD_DATE.match(t['text']) and not TIME_RE.search(t['text'])]
+            for t in move:                                 # an OCR box that overlaps the date read its last digit again
+                w = (t['x1'] - t['x0']) / max(len(t['text']), 1)
+                n = round((end - t['x0']) / w)
+                if t['x0'] < end - 0.6 * w and 1 <= n < len(t['text']) and t['text'][:n].isdigit() and t['text'][n].isalpha():
+                    t['text'], t['x0'] = t['text'][n:], t['x0'] + n * w
+            keep = [t for t in new if not any(t is x for x in move)]
+            if keep:
+                r['cells'][j] = keep
+            else:
+                del r['cells'][j]
+            if move:
                 r['cells'][j + 1] = sorted(move + r['cells'].get(j + 1, []), key=lambda t: t['x0'])
 
 
@@ -490,7 +529,7 @@ def read_statement(page_boxes, page_kind):
         if done:
             break
         ocr = page_kind.get(pno) == 'scan'
-        toks = _tokens(page_boxes[pno])
+        toks = _tokens(_level(page_boxes[pno]) if ocr else page_boxes[pno])
         if not toks:
             continue
         lines, h = _lines(toks)
@@ -859,6 +898,7 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
 
     y0 = min(r['ln']['y0'] for r in rows) - 0.2 * h
     y1 = max(r['ln']['y1'] for r in rows) + 0.2 * h
+    skew = next((t['skew'] for r in rows for t in r['ln']['toks'] if t.get('skew')), None)
 
     def box(k):
         j = key_col[k]
@@ -868,6 +908,10 @@ def _finish(rec, cols, bounds, key_col, h, ocr):
             xs = [t['x0'] for toks in col_lines('desc') for t in toks]
             if xs:
                 x0 = min(x0, min(xs) - 0.2 * h)
+        if skew:                                     # rows were levelled (_level): back to the page image
+            a, cx = skew
+            mid, half = a * ((x0 + x1) / 2 - cx), abs(a) * (x1 - x0) / 2
+            return (int(x0), int(y0 + mid - half), int(x1), int(y1 + mid + half))
         return (int(x0), int(y0), int(x1), int(y1))
     bboxes = {}
     for name, k in (('booking_date', 'booking'), ('time', 'booking'), ('value_date', 'value'), ('txn_id', 'seq'),

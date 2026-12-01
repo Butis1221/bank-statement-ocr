@@ -12,7 +12,12 @@ def make_box(x0, y0, x1, y1, text, score):
 def poly_to_box(poly, text, score):
     xs = [p[0] for p in poly]
     ys = [p[1] for p in poly]
-    return make_box(min(xs), min(ys), max(xs), max(ys), text, score)
+    box = make_box(min(xs), min(ys), max(xs), max(ys), text, score)
+    if len(poly) == 4:                                 # top-left, top-right, bottom-right, bottom-left
+        dx = (poly[1][0] - poly[0][0]) + (poly[2][0] - poly[3][0])
+        if dx > 0:                                     # how much the line of text slopes (dy / dx): see _level
+            box['tilt'] = float(((poly[1][1] - poly[0][1]) + (poly[2][1] - poly[3][1])) / dx)
+    return box
 
 
 class OCREngine:

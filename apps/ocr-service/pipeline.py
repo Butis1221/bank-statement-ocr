@@ -28,7 +28,7 @@ from parsers.banks.generic import bank_name, has_cents
 from parsers.column_table import NoTable, read_statement
 from parsers.header import parse_footer, parse_header
 from parsers.table_parser import DATE_RE, cell_boxes, fix_digits, lines_text, norm_amount, parse_page
-from preprocessing import deskew, estimate_skew, open_pdf, render_page
+from preprocessing import open_pdf, render_page, straighten
 from recovery.description import build_lexicon, clean_tesseract, fuse, lexicon_fix
 from recovery.reocr import CellReader
 from validators.balance import chain_failures, resolve
@@ -165,9 +165,7 @@ class Pipeline:
                                                270: cv2.ROTATE_90_COUNTERCLOCKWISE}[turn])
                         with prog_lock:
                             turned.append(pno)
-                    angle = estimate_skew(img)
-                    if abs(angle) >= DESKEW_MIN_DEG:
-                        img, _ = deskew(img, angle)
+                    img, _ = straighten(img, DESKEW_MIN_DEG)   # text level, rules upright (a photo needs both)
                     boxes = ocr_engine().read_page(img)
                 cv2.imwrite(str(img_path), img)
                 cv2.imwrite(str(pages_dir / f'p{pno:02d}.jpg'),

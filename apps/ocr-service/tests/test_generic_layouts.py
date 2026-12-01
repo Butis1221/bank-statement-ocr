@@ -6,6 +6,7 @@ separators, ".00" amounts, time in the date cell or under it, opening / totals /
 outside the table, and a header printed on the first page only. Text-layer copies must be read exactly;
 scanned copies (rendered, tilted, noisy JPEG, OCR) must give every date and amount right.
 """
+import math
 import pytest
 
 from config import Settings
@@ -186,11 +187,51 @@ def test_agribank_photo_shapes():
         boxes.append(tok(bal + (ref or ''), 1900 - 18 * len(bal), 1900 + 18 * len(ref or ''), y))
         y += 70
     boxes.append(tok('chuyen tien phi thue xuong', 404 + 36, 404 + 36 + 18 * 26, y - 35))   # 2nd line of the last row
+    boxes.append(tok('7604671', 404 + 36, 404 + 36 + 18 * 7, y))                            # 3rd line: digits only
     parsed = read_statement({1: boxes}, {1: 'scan'})
     recs = parsed['records']
     assert len(recs) == 4
     assert [r['description'] for r in recs] == ['Phi DV SMS Banking T12/2025', 'Thu phi quan ly tai khoan',
-                                                'Lai tien gui', 'Cty TNHH MTV An Thanh Nam chuyen tien phi thue xuong']
+                                                'Lai tien gui', 'Cty TNHH MTV An Thanh Nam chuyen tien phi thue xuong 7604671']
     assert [r['balance'] for r in recs] == [2945700, 2934700, 2935200, 415435200]
     assert [r['txn_id'] for r in recs] == ['', 'API000785578', '', 'EB20260420084906']
     assert parsed['footer'].get('ending_balance') == 168905607
+
+
+def test_fuse_keeps_words_whole():
+    """Word spacing comes from the second reading, but never a space that splits one letter off a word."""
+    from recovery.description import fuse
+    assert fuse('Thuphiquanly', 'T hu phi quan ly') == 'Thu phi quan ly'
+    assert fuse('MUAHANG', 'M UAHANG') == 'MUAHANG'
+    assert fuse('Thu phi quanly', 'Thu ph i quan ly') == 'Thu phi quan ly'
+    assert fuse('KY2THANG05.2026', 'KY 2 THANG 05.2026') == 'KY 2 THANG 05.2026'        # a digit may stand alone
+    assert fuse('A Chau', 'A Chau') == 'A Chau'                                         # the first reading's own space
+
+
+def test_sloping_rows_are_levelled():
+    """A photographed page: rows slope, so the reference at the right edge sits at the height of the next
+    row's date. The rows are levelled from the boxes themselves; cell boxes still point at the page image."""
+    from parsers.column_table import read_statement
+    h, slope = 40, math.tan(math.radians(1.3))
+
+    def tok(text, x0, x1, y):
+        y = y + slope * ((x0 + x1) / 2 - 1300)                      # where the camera put it
+        return {'text': text, 'x0': x0, 'x1': x1, 'y0': y - h / 2, 'y1': y + h / 2, 'xc': (x0 + x1) / 2, 'yc': y,
+                'score': 0.99, 'tilt': slope}                           # OCR reports each line's slope
+    boxes = [tok('Ngày', 260, 340, 100), tok('Ghi chú', 560, 700, 100), tok('Nợ', 1040, 1100, 100),
+             tok('Có', 1330, 1390, 100), tok('Số dư', 1630, 1740, 100), tok('Số tham chiếu', 2300, 2500, 100)]
+    refs = ['REF0001', None, 'REF0003', None, 'REF0005', 'REF0006', None, 'REF0008']
+    y, bal = 190, 1_000_000
+    for i, ref in enumerate(refs):
+        bal += 1000 * (i + 1)
+        boxes += [tok(f'{10 + i:02d}/01/2026', 230, 400, y), tok('Thanh toan tien dien', 600, 960, y),
+                  tok(f'{1000 * (i + 1):,}', 1420, 1560, y), tok(f'{bal:,}', 1700, 1900, y)]
+        if ref:
+            boxes.append(tok(ref, 2300, 2500, y))
+        y += 52                                                     # rows closer than the drift across the page
+    recs = read_statement({1: boxes}, {1: 'scan'})['records']
+    assert [r['txn_id'] or None for r in recs] == refs
+    assert [r['credit'] for r in recs] == [1000 * (i + 1) for i in range(len(refs))]
+    x0, y0, x1, y1 = recs[0]['bboxes']['txn_id']
+    seen = next(b for b in boxes if b['text'] == 'REF0001')
+    assert y0 <= seen['y0'] + 0.3 * h and y1 >= seen['y1'] - 0.3 * h   # the crop is where the text really is

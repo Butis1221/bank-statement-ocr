@@ -5,19 +5,35 @@ import cv2
 import numpy as np
 
 
+def straighten(gray, min_deg=0.3, max_angle=3.0):
+    """Rotate the page upright by its table rules (by its text lines when it has none). Returns (image, info).
+    A photo taken at an angle still has sloping rows afterwards: the column reader levels those from the
+    positions of the text it read (column_table._level), which no stamp or shadow disturbs."""
+    angle = estimate_skew(gray, max_angle)
+    if abs(angle) < min_deg:
+        return gray, {'rotate': 0.0}
+    return deskew(gray, angle)[0], {'rotate': round(angle, 2)}
+
+
 def estimate_skew(gray, max_angle=3.0):
     """Return skew angle in degrees (positive = rotated clockwise), 0.0 if unsure.
 
     Uses long vertical line segments (table column rules), which are reliable on
     bank statements and not disturbed by text or stamps.
     """
-    h, w = gray.shape
     _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    a = _rules_skew(bw, max_angle)
+    return a if a is not None else _text_skew(bw, max_angle)
+
+
+def _rules_skew(bw, max_angle):
+    """Angle of the table's vertical rules (positive: they lean right going down), None without rules."""
+    h, w = bw.shape
     vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(40, h // 40)))
     vert = cv2.morphologyEx(bw, cv2.MORPH_OPEN, vk)
     lines = cv2.HoughLinesP(vert, 1, np.pi / 1800, threshold=150, minLineLength=h // 12, maxLineGap=20)
     if lines is None:
-        return _text_skew(bw, max_angle)
+        return None
     angles, weights = [], []
     # OpenCV 4 returns (N, 1, 4), OpenCV 5 returns (N, 4): normalise
     for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
@@ -33,7 +49,7 @@ def estimate_skew(gray, max_angle=3.0):
             angles.append(a)
             weights.append(math.hypot(dx, dy))
     if len(angles) < 3:
-        return _text_skew(bw, max_angle)
+        return None
     return float(np.average(angles, weights=weights))
 
 

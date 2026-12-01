@@ -53,6 +53,20 @@ def fuse(primary, tess):
                     spaces.add(j1 + dd)
         elif tag in ('replace', 'delete') and i1 in t_space:
             spaces.add(j1)
+    # Tesseract's spaces only where they do not split one letter off a word ("T hu", "ph i", "M UAHANG": the
+    # crop's edge or a faint stroke); the first reading's own spaces always stay
+    own = set()
+    k = 0
+    for ch in primary:
+        if ch == ' ':
+            own.add(k)
+        else:
+            k += 1
+    for s_ in sorted(spaces - own):
+        left = max([x for x in spaces if x < s_], default=0)
+        right = min([x for x in spaces if x > s_], default=len(p_ns))
+        if (s_ - left == 1 and p_ns[left].isalpha()) or (right - s_ == 1 and p_ns[s_].isalpha()):
+            spaces.discard(s_)
     out = []
     for j, ch in enumerate(p_ns):
         if j in spaces and j > 0:
