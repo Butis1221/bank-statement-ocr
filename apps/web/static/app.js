@@ -95,6 +95,29 @@ function askConfirm({ title, body, item = '', ok = 'Xoá' }) {
 }
 $('confirmDlg').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close('cancel'); });
 
+// ---- "Báo kết quả sai": the owner tells the administrator a result is wrong, with a short note
+function setReported(done) {
+  $('report').disabled = done;
+  $('report').textContent = done ? 'Đã báo kết quả sai' : 'Báo kết quả sai';
+}
+$('reportDlg').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close('cancel'); });
+$('report').onclick = () => {
+  const dlg = $('reportDlg'), id = jobId;
+  $('rpNote').value = ''; dlg.returnValue = 'cancel';
+  dlg.addEventListener('close', async () => {
+    if (dlg.returnValue !== 'ok') return;
+    const note = $('rpNote').value.trim();
+    if (!note) return toast('Hãy ghi ngắn gọn kết quả sai ở đâu.', 'err');
+    try {
+      await api(`api/jobs/${id}/report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note }) });
+      if (id === jobId) setReported(true);
+      toast('Đã gửi báo lỗi cho quản trị viên.');
+    } catch (err) { toast(err.message, 'err'); }
+  }, { once: true });
+  dlg.showModal();
+  $('rpNote').focus();
+};
+
 async function deleteJobConfirmed(id, name) {
   const yes = await askConfirm({
     title: 'Xoá tệp này khỏi lịch sử?',
@@ -428,6 +451,7 @@ window.openJob = (id) => {
   if ($('tab-convert').hidden) showTab('convert');
   location.hash = id; $('imgNote').hidden = true;
   $('job').hidden = false; $('progress').hidden = false; $('progress').classList.remove('err'); $('dl').hidden = true;
+  $('report').hidden = true;
   $('review').hidden = true; $('previewCard').hidden = true; $('checks').innerHTML = '';
   $('jobTitle').textContent = 'Đang mở…'; $('jobMeta').textContent = ''; $('pbar').style.width = '0%'; $('pmsg').textContent = '';
   document.querySelectorAll('.joblist li').forEach((li) => li.classList.toggle('active', li.querySelector('a').hash === `#${id}`));
@@ -464,6 +488,7 @@ async function poll() {
   $('jobTitle').textContent = st.filename || 'Sao kê';
   $('jobMeta').textContent = `Template: ${st.template || ''}`;
   if (st.state === 'done') {
+    setReported(!!st.reported);
     $('progress').hidden = true; jobImages = st.images !== false;
     $('imgNote').hidden = jobImages;
     $('imgNote').textContent = `Ảnh trang gốc của tệp này đã tự xoá sau ${LIMITS.ttl_hours} giờ. Bảng kết quả, việc sửa ô và file output vẫn dùng được.`;
@@ -505,6 +530,7 @@ async function loadJob() {
     `${r.timings.total}s`].filter(Boolean).join(' · ');
   $('dl').href = `api/jobs/${jobId}/output`; $('dl').hidden = false;
   $('dl').textContent = `Tải file output (.${preview.format})`;
+  $('report').hidden = false;
   renderChecks(); renderCards(); renderPreview();
 }
 
@@ -726,6 +752,30 @@ async function loadAdmin() {
     'lượt đăng nhập được ghi từ khi có mục này. Chỉ quản trị viên thấy mục này.';
   adm.users = data.users || [];
   drawAdmin();
+  loadProblems();
+}
+const PRB_KIND = { error: ['err', 'Lỗi'], reported: ['warn', 'Khách báo sai'], badly_read: ['wait', 'Đọc chưa tốt'] };
+async function loadProblems() {
+  let data;
+  try { data = await api('api/admin/problems'); } catch (err) { toast(err.message, 'err'); return; }
+  const rows = data.problems || [];
+  $('prbCount').textContent = `· ${rows.length}`;
+  $('prbEmpty').hidden = rows.length > 0;
+  $('prbTable').hidden = rows.length === 0;
+  $('prbTable').querySelector('tbody').innerHTML = rows.map((p) => {
+    const [cls, label] = PRB_KIND[p.kind] || ['wait', p.kind];
+    const detail = [];
+    if (p.kind === 'reported') detail.push(`<b>${esc(p.filename || 'Sao kê')}</b><span class="note">“${esc(p.report)}”</span><span class="muted small">báo ${esc(fmtWhen(p.reported_at))}</span>`);
+    if (p.error) detail.push(esc(p.error));
+    if ((p.failed_checks || []).length) detail.push(`<span class="muted small">Không khớp: ${esc(p.failed_checks.join(' · '))}</span>`);
+    const kind = { scan: 'scan', text: 'văn bản', mixed: 'hỗn hợp' }[p.source_type];
+    return `<tr><td class="small">${esc(fmtWhen(p.created_at))}</td><td class="small">${esc(p.owner || '(mật khẩu admin)')}</td>
+      <td><span class="chip ${cls}">${label}</span>${p.has_layout ? `<a class="lay" href="api/admin/jobs/${p.id}/layout" download>Tải bố cục che</a>` : ''}</td>
+      <td class="small detail">${detail.join('<br>') || '—'}</td>
+      <td class="small">${esc(p.bank || '—')}${kind ? `<span class="muted small"> · ${kind}</span>` : ''}</td>
+      <td class="r">${p.pages ? fmt(p.pages) : '—'}</td><td class="r">${p.transactions ? fmt(p.transactions) : '—'}</td>
+      <td class="r ${p.review_cells ? 'bad' : ''}">${p.state === 'done' ? fmt(p.review_cells) : '—'}</td></tr>`;
+  }).join('');
 }
 function drawAdmin() {
   const q = fold(adm.q);

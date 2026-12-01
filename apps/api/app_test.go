@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ------------------------------------------------------------------ in-memory Store
@@ -36,10 +37,13 @@ type memStore struct {
 	wakeTargets []WakeTarget
 	wokeOK      []string
 	users       map[string]*UserRow
+	layouts     map[string][]byte
+	reportedAt  map[string]float64
 }
 
 func newMemStore() *memStore {
-	return &memStore{templates: map[string]*Template{}, owners: map[string]string{}, jobs: map[string]*Job{}, users: map[string]*UserRow{}}
+	return &memStore{templates: map[string]*Template{}, owners: map[string]string{}, jobs: map[string]*Job{}, users: map[string]*UserRow{},
+		layouts: map[string][]byte{}, reportedAt: map[string]float64{}}
 }
 
 func (s *memStore) Ping(context.Context) error { return nil }
@@ -277,6 +281,37 @@ func (s *memStore) JobsBrief(context.Context) ([]JobBrief, error) {
 		out = append(out, JobBrief{Owner: j.Owner, State: j.State, Summary: j.Summary, CreatedAt: j.CreatedAt})
 	}
 	return out, nil
+}
+
+func (s *memStore) Problems(_ context.Context, since float64) ([]ProblemRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []ProblemRow{}
+	for _, j := range s.jobs {
+		_, lay := s.layouts[j.ID]
+		if j.CreatedAt > since && (j.State == "error" || lay || j.Report != "") {
+			out = append(out, ProblemRow{ID: j.ID, Owner: j.Owner, Filename: j.Filename, State: j.State, Error: j.Error, Report: j.Report,
+				Summary: j.Summary, CreatedAt: j.CreatedAt, ReportedAt: s.reportedAt[j.ID], HasLayout: lay})
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].CreatedAt > out[b].CreatedAt })
+	return out, nil
+}
+
+func (s *memStore) JobLayout(_ context.Context, id string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.layouts[id], nil
+}
+
+func (s *memStore) ReportJob(_ context.Context, id, note string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.Report = note
+		s.reportedAt[id] = nowSec()
+	}
+	return nil
 }
 
 func (s *memStore) JobInfo(_ context.Context, id string) (string, string, error) {
@@ -1126,4 +1161,70 @@ func TestPhotosGoToTheRemoteWorker(t *testing.T) {
 		"photos sent: %v", len(files))
 	_, hasPDF := files["input.pdf"]
 	want(t, !hasPDF, "no input.pdf yet")
+}
+
+func TestAdminProblemsAndReports(t *testing.T) {
+	g := newRig(t, func(c *Config) { withGoogle(c); c.AdminEmails = "boss@example.com"; c.MaxActiveJobs = 0 })
+	user, other, boss := g.client(), g.client(), g.client()
+	g.signIn(user, "an@example.com", nil)
+	g.signIn(other, "binh@example.com", nil)
+	g.signIn(boss, "boss@example.com", nil)
+	mk := func(name string) string {
+		b, ct := upload(nil, name, []byte("%PDF-1.7"))
+		_, out := g.do(user, "POST", "/api/jobs", b, "Content-Type", ct)
+		return decode(t, out)["id"].(string)
+	}
+	failed, bad, fine, told := mk("loi.pdf"), mk("doc-kem.pdf"), mk("tot.pdf"), mk("khach-bao.pdf")
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(`{"pages":[{"boxes":[{"text":"xxx 99/99/9999"}]}]}`))
+	_ = zw.Close()
+	g.store.mu.Lock()
+	g.store.jobs[failed].State, g.store.jobs[failed].Error = "error", "Không tìm thấy bảng giao dịch"
+	g.store.jobs[bad].State = "done"
+	g.store.jobs[bad].Summary = json.RawMessage(`{"bank":"Agribank","pages":1,"transactions":25,"review_cells":30,"source_type":"scan",
+		"checks":[{"name":"Số dư từng giao dịch (Rule 1)","ok":false},{"name":"Giao dịch trùng","ok":true}]}`)
+	g.store.layouts[bad] = gz.Bytes()
+	g.store.jobs[fine].State, g.store.jobs[told].State = "done", "done"
+	g.store.mu.Unlock()
+
+	// a customer reports a wrong result: only the owner, and with a note
+	post := func(c *http.Client, id, note string) *http.Response {
+		raw, _ := json.Marshal(map[string]string{"note": note})
+		resp, _ := g.do(c, "POST", "/api/jobs/"+id+"/report", bytes.NewReader(raw), "Content-Type", "application/json")
+		return resp
+	}
+	want(t, post(other, told, "sai").StatusCode == 404, "someone else's job looks missing")
+	want(t, post(user, told, "   ").StatusCode == 422, "a note is required")
+	want(t, post(user, told, "thiếu dòng 13, chữ lỗi "+strings.Repeat("ă", 900)).StatusCode == 200, "report accepted")
+	_, out := g.do(user, "GET", "/api/jobs/"+told, nil)
+	want(t, decode(t, out)["reported"] == true, "the job says it was reported: %s", out)
+
+	resp, _ := g.do(user, "GET", "/api/admin/problems", nil)
+	want(t, resp.StatusCode == 403, "not for ordinary users: %d", resp.StatusCode)
+	resp, out = g.do(boss, "GET", "/api/admin/problems", nil)
+	want(t, resp.StatusCode == 200, "problems: %d %s", resp.StatusCode, out)
+	byID := map[string]map[string]any{}
+	for _, p := range decode(t, out)["problems"].([]any) {
+		byID[p.(map[string]any)["id"].(string)] = p.(map[string]any)
+	}
+	want(t, len(byID) == 3 && byID[fine] == nil, "three problems, the good one is not listed: %d", len(byID))
+	want(t, byID[failed]["kind"] == "error" && byID[failed]["error"] == "Không tìm thấy bảng giao dịch" && byID[failed]["filename"] == nil,
+		"failed: %v", byID[failed])
+	b := byID[bad]
+	want(t, b["kind"] == "badly_read" && b["has_layout"] == true && b["bank"] == "Agribank" && b["review_cells"] == float64(30) &&
+		len(b["failed_checks"].([]any)) == 1 && b["filename"] == nil && b["owner"] == "an@example.com", "badly read: %v", b)
+	r := byID[told]
+	note := r["report"].(string)
+	want(t, r["kind"] == "reported" && r["filename"] == "khach-bao.pdf" && strings.HasPrefix(note, "thiếu dòng 13") &&
+		len(note) <= 1000 && utf8.ValidString(note), "reported: kind %v, %d bytes", r["kind"], len(note))
+
+	// the masked layout, as a JSON file
+	resp, _ = g.do(user, "GET", "/api/admin/jobs/"+bad+"/layout", nil)
+	want(t, resp.StatusCode == 403, "layout not for ordinary users: %d", resp.StatusCode)
+	resp, out = g.do(boss, "GET", "/api/admin/jobs/"+bad+"/layout", nil)
+	want(t, resp.StatusCode == 200 && strings.Contains(out, `"xxx 99/99/9999"`) &&
+		strings.Contains(resp.Header.Get("Content-Disposition"), "bo-cuc-che-"+bad[:8]), "layout: %d %s", resp.StatusCode, out)
+	resp, _ = g.do(boss, "GET", "/api/admin/jobs/"+fine+"/layout", nil)
+	want(t, resp.StatusCode == 404, "no layout for a well read file: %d", resp.StatusCode)
 }

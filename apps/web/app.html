@@ -77,6 +77,7 @@
           </div>
           <div class="actions">
             <a id="dl" class="btn" href="#" hidden>Tải file output</a>
+            <button id="report" type="button" class="ghost" hidden>Báo kết quả sai</button>
             <button id="del" class="ghost">Xoá dữ liệu</button>
             <button id="closeJob" type="button" class="ghost close" title="Đóng kết quả (Esc)"><span aria-hidden="true">✕</span> Đóng</button>
           </div>
@@ -153,6 +154,17 @@
       <div class="bars-axis"><span id="admFrom"></span><span>hôm nay</span></div>
     </div>
     <div class="card">
+      <div class="tablebar"><h2>Tệp lỗi và tệp đọc chưa tốt <span class="muted small" id="prbCount"></span></h2></div>
+      <p class="muted small">30 ngày gần nhất: tệp không xử lý được, tệp VERA tự thấy đọc chưa tốt, và kết quả khách bấm “Báo kết quả sai”.
+        Không hiện nội dung sao kê; tên tệp chỉ hiện khi chính khách báo. “Bố cục che” là vị trí chữ trên trang với mọi chữ đổi thành x,
+        mọi số thành 9 — tải về và gửi cho người sửa lỗi.</p>
+      <div class="scroll"><table id="prbTable">
+        <thead><tr><th>Lúc</th><th>Tài khoản</th><th>Tình trạng</th><th>Chi tiết</th><th>Ngân hàng</th>
+          <th class="r">Trang</th><th class="r">Giao dịch</th><th class="r">Ô cần kiểm tra</th></tr></thead>
+        <tbody></tbody></table></div>
+      <p id="prbEmpty" class="empty" hidden>Không có tệp lỗi hay tệp đọc chưa tốt trong 30 ngày.</p>
+    </div>
+    <div class="card">
       <div class="tablebar">
         <h2>Tài khoản <span class="muted small" id="admCount"></span></h2>
         <input type="search" id="admSearch" placeholder="Tìm tên hoặc email…" autocomplete="off" aria-label="Tìm tài khoản">
@@ -199,6 +211,19 @@
     </div>
   </section>
 </main>
+
+<dialog id="reportDlg" class="confirm report" aria-labelledby="rpTitle">
+  <form method="dialog">
+    <h2 id="rpTitle">Báo kết quả sai</h2>
+    <p>Ghi ngắn gọn sai ở đâu (ví dụ: “thiếu dòng 13”, “diễn giải dính chữ”, “số dư dòng 5 sai”). Quản trị viên sẽ thấy ghi chú này
+      cùng tên tệp để kiểm tra và sửa.</p>
+    <textarea id="rpNote" rows="4" maxlength="600" placeholder="Kết quả sai ở chỗ nào?" aria-label="Kết quả sai ở chỗ nào"></textarea>
+    <div class="cf-actions">
+      <button value="cancel" class="ghost" id="rpCancel">Huỷ</button>
+      <button value="ok" id="rpOk">Gửi báo lỗi</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="confirmDlg" class="confirm" aria-labelledby="cfTitle" aria-describedby="cfBody">
   <form method="dialog">

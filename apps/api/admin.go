@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sort"
 	"time"
+	"unicode/utf8"
 )
 
 // The Quản trị tab: who uses the app and how much. Only ADMIN_EMAILS (or the admin password) see it.
@@ -148,4 +152,140 @@ func (a *App) adminUsage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"users": out, "days": days, "totals": totals,
 		"history_days": a.cfg.HistoryDays, "now": nowS})
+}
+
+// ---------------------------------------------------------------- what went wrong lately
+// Failed jobs, statements the reader itself judged badly read (it kept a masked layout: every word x's,
+// every digit 9) and results a customer reported. Nothing of a statement is shown; the file name only
+// when its owner reported the result.
+
+type problem struct {
+	ID           string   `json:"id"`
+	Owner        string   `json:"owner"`
+	Kind         string   `json:"kind"` // error | reported | badly_read
+	State        string   `json:"state"`
+	Error        string   `json:"error,omitempty"`
+	Report       string   `json:"report,omitempty"`
+	ReportedAt   float64  `json:"reported_at,omitempty"`
+	Filename     string   `json:"filename,omitempty"`
+	CreatedAt    float64  `json:"created_at"`
+	Bank         string   `json:"bank,omitempty"`
+	SourceType   string   `json:"source_type,omitempty"`
+	Pages        int      `json:"pages"`
+	Transactions int      `json:"transactions"`
+	ReviewCells  int      `json:"review_cells"`
+	FailedChecks []string `json:"failed_checks"`
+	HasLayout    bool     `json:"has_layout"`
+}
+
+func (a *App) adminProblems(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdmin(userOf(r)) {
+		fail(w, http.StatusForbidden, "Chỉ quản trị viên xem được mục này.")
+		return
+	}
+	rows, err := a.store.Problems(r.Context(), nowSec()-30*86400)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	out := make([]problem, 0, len(rows))
+	for _, p := range rows {
+		x := problem{ID: p.ID, Owner: p.Owner, State: p.State, Error: p.Error, Report: p.Report, ReportedAt: p.ReportedAt,
+			CreatedAt: p.CreatedAt, HasLayout: p.HasLayout, FailedChecks: []string{}}
+		switch {
+		case p.Report != "":
+			x.Kind, x.Filename = "reported", p.Filename // the owner pointed at this file themselves
+		case p.State == "error":
+			x.Kind = "error"
+		default:
+			x.Kind = "badly_read"
+		}
+		var sum struct {
+			Pages        int    `json:"pages"`
+			Transactions int    `json:"transactions"`
+			ReviewCells  int    `json:"review_cells"`
+			SourceType   string `json:"source_type"`
+			Bank         string `json:"bank"`
+			Checks       []struct {
+				Name string `json:"name"`
+				OK   bool   `json:"ok"`
+			} `json:"checks"`
+		}
+		if len(p.Summary) > 0 && json.Unmarshal(p.Summary, &sum) == nil {
+			x.Pages, x.Transactions, x.ReviewCells, x.SourceType, x.Bank = sum.Pages, sum.Transactions, sum.ReviewCells, sum.SourceType, sum.Bank
+			for _, c := range sum.Checks {
+				if !c.OK {
+					x.FailedChecks = append(x.FailedChecks, c.Name)
+				}
+			}
+		}
+		out = append(out, x)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"problems": out, "days": 30})
+}
+
+// adminLayout sends the masked layout of a badly read statement as a JSON file (to hand to whoever fixes
+// the reader): positions of the text on the page, every word masked.
+func (a *App) adminLayout(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdmin(userOf(r)) {
+		fail(w, http.StatusForbidden, "Chỉ quản trị viên xem được mục này.")
+		return
+	}
+	id := r.PathValue("id")
+	if !jobIDRe.MatchString(id) {
+		fail(w, http.StatusNotFound, "Không có bố cục cho tệp này")
+		return
+	}
+	gz, err := a.store.JobLayout(r.Context(), id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if gz == nil {
+		fail(w, http.StatusNotFound, "Không có bố cục cho tệp này")
+		return
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(zr, 64<<20))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="bo-cuc-che-`+id[:8]+`.json"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(raw)
+}
+
+// reportJob: the owner of a result says it is wrong (with a note). The administrator sees it in Quản trị.
+func (a *App) reportJob(w http.ResponseWriter, r *http.Request) {
+	j, _, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, "Yêu cầu không hợp lệ")
+		return
+	}
+	note := bytes.TrimSpace([]byte(body.Note))
+	if len(note) == 0 {
+		fail(w, http.StatusUnprocessableEntity, "Hãy ghi ngắn gọn kết quả sai ở đâu (ví dụ: thiếu dòng 5, sai diễn giải).")
+		return
+	}
+	for len(note) > 1000 || !utf8.Valid(note) { // at most 1000 bytes, never half a character
+		note = note[:len(note)-1]
+	}
+	if err := a.store.ReportJob(r.Context(), j.ID, string(note)); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reported": true})
 }

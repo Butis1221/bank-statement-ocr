@@ -36,6 +36,7 @@ type Job struct {
 	Error     string
 	Summary   json.RawMessage
 	Needs     string // "scan": only a worker that can OCR may take it (handed off by a text-only worker)
+	Report    string // what the owner wrote when reporting a wrong result ("" = not reported)
 	CreatedAt float64
 	UpdatedAt float64
 }
@@ -75,6 +76,20 @@ type Store interface {
 	SeenUser(ctx context.Context, email, name, picture string, signIn bool) error
 	Users(ctx context.Context) ([]UserRow, error)
 	JobsBrief(ctx context.Context) ([]JobBrief, error)
+
+	// what went wrong lately (the Quản trị tab): failed jobs, badly read ones (the worker kept a masked
+	// layout) and results their owner reported as wrong; newest first
+	Problems(ctx context.Context, since float64) ([]ProblemRow, error)
+	JobLayout(ctx context.Context, id string) ([]byte, error) // gzipped JSON, nil when there is none
+	ReportJob(ctx context.Context, id, note string) error
+}
+
+// ProblemRow is a job the administrator should know about.
+type ProblemRow struct {
+	ID, Owner, Filename, State, Error, Report string
+	Summary                                   json.RawMessage
+	CreatedAt, ReportedAt                     float64
+	HasLayout                                 bool
 }
 
 // UserRow is one Google account that signed in (kept while the app runs; deleted on request).
@@ -122,6 +137,9 @@ CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at DESC);
 -- the saved content of a finished statement (written by the OCR worker): what is needed to show it
 -- again and rebuild its output after the files on disk are gone. No page images, no PDF.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS needs TEXT;
+-- the owner reported the result as wrong: their note, for the administrator
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS report TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS reported_at DOUBLE PRECISION;
 
 -- workers outside this server (e.g. on a stronger machine) that take jobs from the queue. They cannot be
 -- reached directly, so each one opens a tunnel and leaves a wake-up URL here.
@@ -264,13 +282,13 @@ func (s *pgStore) CreateJob(ctx context.Context, j *Job, pdfPassword, bank strin
 }
 
 const jobCols = `id, owner, COALESCE(filename,''), COALESCE(template,''), state, COALESCE(stage,''), progress,
-	COALESCE(message,''), COALESCE(error,''), COALESCE(summary,''), COALESCE(needs,''), created_at, updated_at`
+	COALESCE(message,''), COALESCE(error,''), COALESCE(summary,''), COALESCE(needs,''), COALESCE(report,''), created_at, updated_at`
 
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
 	var summary string
 	err := row.Scan(&j.ID, &j.Owner, &j.Filename, &j.Template, &j.State, &j.Stage, &j.Progress, &j.Message, &j.Error,
-		&summary, &j.Needs, &j.CreatedAt, &j.UpdatedAt)
+		&summary, &j.Needs, &j.Report, &j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -460,4 +478,43 @@ func (s *pgStore) JobsBrief(ctx context.Context) ([]JobBrief, error) {
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+func (s *pgStore) Problems(ctx context.Context, since float64) ([]ProblemRow, error) {
+	rows, err := s.db.Query(ctx, `SELECT j.id, j.owner, COALESCE(j.filename,''), j.state, COALESCE(j.error,''),
+			COALESCE(j.report,''), COALESCE(j.summary,''), j.created_at, COALESCE(j.reported_at,0), l.job_id IS NOT NULL
+		FROM jobs j LEFT JOIN job_layouts l ON l.job_id = j.id
+		WHERE j.created_at > $1 AND (j.state = 'error' OR l.job_id IS NOT NULL OR j.report IS NOT NULL)
+		ORDER BY GREATEST(j.created_at, COALESCE(j.reported_at,0)) DESC LIMIT 300`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProblemRow{}
+	for rows.Next() {
+		var p ProblemRow
+		var sum string
+		if err := rows.Scan(&p.ID, &p.Owner, &p.Filename, &p.State, &p.Error, &p.Report, &sum, &p.CreatedAt, &p.ReportedAt, &p.HasLayout); err != nil {
+			return nil, err
+		}
+		if sum != "" {
+			p.Summary = json.RawMessage(sum)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *pgStore) JobLayout(ctx context.Context, id string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(ctx, `SELECT layout FROM job_layouts WHERE job_id=$1`, id).Scan(&b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return b, err
+}
+
+func (s *pgStore) ReportJob(ctx context.Context, id, note string) error {
+	_, err := s.db.Exec(ctx, `UPDATE jobs SET report=$2, reported_at=$3 WHERE id=$1`, id, note, nowSec())
+	return err
 }

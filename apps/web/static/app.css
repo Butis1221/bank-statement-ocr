@@ -143,6 +143,17 @@ dialog.confirm p { margin: 0; color: var(--muted); font-size: 14px; line-height:
 .cf-item { margin-top: 14px !important; padding: 9px 12px; color: var(--ink) !important; font: 500 13px/1.4 var(--mono) !important;
   background: #f3f4ef; border-left: 3px solid var(--line-2); overflow-wrap: anywhere; }
 .cf-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+dialog.report { border-top-color: var(--ink); width: min(520px, calc(100vw - 32px)); }
+dialog.report textarea { width: 100%; margin-top: 14px; padding: 10px 12px; font: inherit; line-height: 1.5; resize: vertical;
+  border: 1px solid var(--line-2); background: #fff; color: var(--ink); }
+dialog.report textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--ink); }
+#prbTable { min-width: 860px; }
+#prbTable td { vertical-align: top; }
+#prbTable td:first-child, #prbTable .lay { white-space: nowrap; }
+#prbTable .lay { display: block; margin-top: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+#prbTable .detail { min-width: 280px; max-width: 460px; overflow-wrap: anywhere; }
+#prbTable .note { display: block; margin-top: 2px; color: var(--ink); }
+#report[disabled] { opacity: .6; cursor: default; }
 button.danger { background: #c93a25; border-color: #c93a25; color: #fff; }
 button.danger:hover { background: #a82d1b; border-color: #a82d1b; color: #fff; }
 .joblist a { position: relative; }

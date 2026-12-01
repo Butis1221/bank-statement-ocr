@@ -435,6 +435,9 @@ func (a *App) jobJSON(r *http.Request, j *Job) map[string]any {
 	if j.Summary != nil {
 		out["summary"] = j.Summary
 	}
+	if j.Report != "" {
+		out["reported"] = true
+	}
 	if j.State == "done" {
 		// page images are deleted after JOB_TTL_HOURS; the result itself stays in the history
 		_, err := os.Stat(filepath.Join(a.jobsDir(), j.ID, "pages"))
