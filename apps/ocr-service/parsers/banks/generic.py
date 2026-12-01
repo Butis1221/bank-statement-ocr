@@ -269,7 +269,11 @@ def parse_amount(s):
         return (0 if s == '0' else None), True
     neg = s.startswith('-') or (s.startswith('(') and s.endswith(')'))
     s = s.strip('-()')
-    if re.fullmatch(r'\d{1,3}(,\d{3})*(\.\d+)?', s):
+    if not Money.decimals and ',' in s and '.' in s and re.fullmatch(r'\d{1,3}([.,]\d{3}){2,}', s):
+        # "99,999.999" / "9.999,999" on a statement without cents: OCR mixed up the two separators; with
+        # every group three digits long they can only be thousands separators
+        whole, frac = re.sub(r'[.,]', '', s), ''
+    elif re.fullmatch(r'\d{1,3}(,\d{3})*(\.\d+)?', s):
         whole, _, frac = s.replace(',', '').partition('.')
     elif re.fullmatch(r'\d{1,3}(\.\d{3})*(,\d+)?', s):
         whole, _, frac = s.replace('.', '').partition(',')

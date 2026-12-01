@@ -49,10 +49,12 @@ def masked_layout(diag):
     """diag: what Pipeline keeps while it runs (pages, boxes, which reader was used, how well it did)."""
     pages = sorted(diag.get('page_boxes', {}))
     keep = pages if len(pages) <= MAX_PAGES else pages[:MAX_PAGES - 2] + pages[-2:]
-    out = {'version': 1, 'n_pages': len(pages), 'dpi': diag.get('dpi'), 'adapter': diag.get('adapter'),
+    # version 2: column titles are kept as read (they are the bank's form: "Nợ", "Có", "Dr" were lost to the
+    # mask and a layout could not be replayed), and each box carries the slope OCR measured on its line
+    out = {'version': 2, 'n_pages': len(pages), 'dpi': diag.get('dpi'), 'adapter': diag.get('adapter'),
            'reader': diag.get('reader'), 'scores': diag.get('scores'), 'error': diag.get('error'), 'quality': diag.get('quality'),
-           'columns': [{'key': c.get('key'), 'title': mask(c.get('title')), 'x0': round(c['x0']), 'x1': round(c['x1'])}
-                       for c in diag.get('cols') or []],
+           'columns': [{'key': c.get('key'), 'title': re.sub(r'\d', '9', c.get('title') or '') if c.get('key') else mask(c.get('title')),
+                        'x0': round(c['x0']), 'x1': round(c['x1'])} for c in diag.get('cols') or []],
            'pages': []}
     for p in keep:
         info = (diag.get('info') or {}).get(p, {})
@@ -60,6 +62,7 @@ def masked_layout(diag):
             'page': p, 'kind': info.get('kind'), 'width': info.get('width'), 'height': info.get('height'),
             'rules': info.get('rules', []),
             'boxes': [[round(b['x0']), round(b['y0']), round(b['x1']), round(b['y1']), mask(b['text'])]
+                      + ([round(b['tilt'], 4)] if b.get('tilt') is not None else [])
                       for b in diag['page_boxes'][p]],
         })
     return out

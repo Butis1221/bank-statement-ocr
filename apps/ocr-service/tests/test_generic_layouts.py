@@ -12,7 +12,7 @@ import pytest
 from config import Settings
 from make_banks import make_transactions, write
 from make_statement import make_scanned
-from parsers.banks.generic import bank_name, column_key, header_info, parse_date, resolve_keys
+from parsers.banks.generic import bank_name, column_key, header_info, parse_amount, parse_date, resolve_keys
 from parsers.column_table import _split_titles, _text
 from pipeline import Pipeline
 
@@ -59,6 +59,7 @@ def test_dates():
     assert parse_date('02 Jul 2026') == '02/07/2026'
     assert parse_date('2-JUL-26') == '02/07/2026'
     assert parse_date('Phí 05') is None
+    assert parse_amount('99,999.999') == (99999999, True) and parse_amount('9.999,999') == (9999999, True)   # OCR mixed , and .
     assert parse_date('08/01/202609:42:28') == '08/01/2026'          # a two-line date cell read as one line (BIDV)
 
 
@@ -235,3 +236,31 @@ def test_sloping_rows_are_levelled():
     x0, y0, x1, y1 = recs[0]['bboxes']['txn_id']
     seen = next(b for b in boxes if b['text'] == 'REF0001')
     assert y0 <= seen['y0'] + 0.3 * h and y1 >= seen['y1'] - 0.3 * h   # the crop is where the text really is
+
+
+def test_balance_glued_to_reference_inside_its_column():
+    """A page where most rows have a reference: OCR reads balance and reference as one word that lies in the
+    balance column ("9,051,990API000785578", "9,029,990000785578"). The balance must come out clean and the
+    reference go to its column; an amount that only lost a comma stays whole (and fails its format check)."""
+    from parsers.column_table import read_statement
+    h = 40
+
+    def tok(text, x0, x1, y):
+        return {'text': text, 'x0': x0, 'x1': x1, 'y0': y - h / 2, 'y1': y + h / 2, 'xc': (x0 + x1) / 2, 'yc': y, 'score': 0.99}
+    boxes = [tok('Ngày', 260, 340, 100), tok('Ghi chú', 560, 700, 100), tok('Nợ', 1040, 1100, 100),
+             tok('Có', 1330, 1390, 100), tok('Số dư', 1630, 1740, 100), tok('Số tham chiếu', 2300, 2500, 100)]
+    rows = [('70,000,000', '9,051,990', 'API000785578'), ('22,000', '9,029,990', '000785578'), ('55,000', '8,974,990', None),
+            ('11,000', '8,963,990', '8902255'), ('3,400', '8,960,590', 'BANKNETIBFT'), ('1,000', '8,959,590', None),
+            ('2,000', '8,957,590', 'EB20260622182296')]
+    y = 190
+    for i, (deb, bal, ref) in enumerate(rows):
+        w = 20
+        boxes += [tok(f'{10 + i:02d}/01/2026', 230, 400, y), tok('Thanh toan tien dien', 600, 960, y), tok(deb, 1250 - w * len(deb), 1250, y)]
+        boxes.append(tok(bal + (ref or ''), 1900 - w * len(bal), 1900 + w * len(ref or ''), y))      # right-aligned, then the ref
+        y += 70
+    boxes += [tok('17/01/2026', 230, 400, y), tok('Phi', 600, 660, y), tok('5,000', 1150, 1250, y), tok('8,952590', 1740, 1900, y)]
+    recs = read_statement({1: boxes}, {1: 'scan'})['records']
+    assert [r['balance'] for r in recs[:7]] == [9051990, 9029990, 8974990, 8963990, 8960590, 8959590, 8957590]
+    assert [r['txn_id'] for r in recs[:7]] == ['API000785578', '000785578', '', '8902255', 'BANKNETIBFT', '', 'EB20260622182296']
+    assert all(r['amount_ok']['balance'] for r in recs[:7])
+    assert recs[7]['raw']['balance'] == '8,952590' and not recs[7]['amount_ok']['balance']      # a lost comma is not cut

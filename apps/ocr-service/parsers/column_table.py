@@ -398,6 +398,43 @@ def _text_after_dates(rows, cols, key_col, h):
                 r['cells'][j + 1] = sorted(move + r['cells'].get(j + 1, []), key=lambda t: t['x0'])
 
 
+def _amounts_before_text(rows, cols, key_col):
+    """OCR glues a right-aligned amount to the value of the next column: "9,051,990API000785578", or with a
+    number after it "9,029,990000785578". When the glued word lies in the amount's own column it would be a
+    malformed amount: cut it after the amount and give the rest to the next column. A number is only cut
+    when the word reaches past where the column's clean amounts end (a comma OCR dropped, "9,029990", stays
+    whole and is caught by the balance check instead)."""
+    money = ('debit', 'credit', 'balance', 'amount')
+    for k in money:
+        j = key_col.get(k)
+        if j is None or j + 1 >= len(cols) or cols[j + 1]['key'] in money:
+            continue
+        clean = sorted(t['x1'] for r in rows for t in r['cells'].get(j, [])
+                       if (m := LEAD_AMOUNT.match(t['text'])) and m.end() == len(t['text']))
+        edge = clean[len(clean) // 2] if len(clean) >= 2 else None       # where amounts end in this column
+        for r in rows:
+            toks = r['cells'].get(j)
+            if not toks:
+                continue
+            keep, moved = [], []
+            for t in toks:
+                m = LEAD_AMOUNT.match(t['text'])
+                rest = t['text'][m.end():] if m else ''
+                if not m or len(rest) < 3 or not re.fullmatch(r'[\w./\-;:]+', rest):
+                    keep.append(t)
+                    continue
+                w = (t['x1'] - t['x0']) / len(t['text'])
+                cut = t['x0'] + w * m.end()
+                if rest.isdigit() and not (len(rest) >= 5 and (edge is None or t['x1'] > edge + 2.5 * w)):
+                    keep.append(t)                         # may be an amount with a comma lost
+                    continue
+                keep.append({**t, 'text': t['text'][:m.end()], 'x1': cut, 'xc': (t['x0'] + cut) / 2})
+                moved.append({**t, 'text': rest, 'x0': cut, 'xc': (cut + t['x1']) / 2})
+            if moved:
+                r['cells'][j] = keep
+                r['cells'][j + 1] = sorted(moved + r['cells'].get(j + 1, []), key=lambda t: t['x0'])
+
+
 LEAD_AMOUNT = re.compile(r'^[-(]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?')
 
 
@@ -637,6 +674,7 @@ def _read_page(pno, lines, cols, h, ocr, header, footer, records):
 
     rows = [{'ln': ln, 'cells': cells_of(ln)} for ln in lines]
     _text_after_dates(rows, cols, key_col, h)
+    _amounts_before_text(rows, cols, key_col)
     for r in rows:
         r['anchor'] = is_anchor(r['cells'])
     # a value printed a little above or below its row's date line belongs to that row
